@@ -1,10 +1,12 @@
 // "Cài cho tôi MCP Photoshop": opens a Claude chat that finds, installs and checks the MCP for every account.
-import type { PaseoApi } from "@getpaseo/client";
+import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { accounts, kmqHome } from "../paseo";
 import { configFiles } from "./install";
 import { catalog } from "./sources";
+
+type PaseoApi = PluginHandlerContext["paseo"];
 
 const workDir = join(kmqHome, "mcp-setup");
 
