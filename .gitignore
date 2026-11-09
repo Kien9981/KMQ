@@ -1,0 +1,4 @@
+node_modules/
+.playwright-mcp/
+# Ghi chú thiết kế, có thông tin máy riêng
+DESIGN.md
