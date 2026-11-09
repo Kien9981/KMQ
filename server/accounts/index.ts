@@ -70,6 +70,15 @@ function claudeOauth(a: Account): ClaudeOauth | null {
   return readJson<{ claudeAiOauth?: ClaudeOauth }>(join(a.configDir, ".credentials.json"), {}).claudeAiOauth ?? null;
 }
 
+/** When the account's sign-in was last written (0 if never), to tell a fresh login from an old error. */
+function credentialsWrittenAt(a: Account): number {
+  try {
+    return statSync(join(a.configDir, a.family === "codex" ? "auth.json" : ".credentials.json")).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
 function tokenFresh(o: ClaudeOauth | null): boolean {
   return !!o?.accessToken && !!o.expiresAt && o.expiresAt > Date.now() + 60_000;
 }
@@ -397,7 +406,10 @@ async function chatAuthState(paseo: Paseo, agentId: string): Promise<ChatAuthSta
   const a = list.find((x) => x.id === accountId);
   const v = a ? view(a) : null;
   const signedOut = v?.login === "none" || v?.login === "expired";
-  const failing = signedOut || authErrors()[agentId]?.accountId === accountId;
+  const err = authErrors()[agentId];
+  // Signing in again rewrites the credentials, so an error from before that no longer holds.
+  const signedInSince = !!a && !signedOut && credentialsWrittenAt(a) > (err?.at ?? Infinity);
+  const failing = signedOut || (err?.accountId === accountId && !signedInSince);
   const targets =
     a && failing && canHostMovedChats(a)
       ? list.filter((t) => t.id !== a.id && canHostMovedChats(t) && view(t).usable).map((t) => ({ id: t.id, label: t.label }))

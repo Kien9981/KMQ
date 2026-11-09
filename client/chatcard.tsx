@@ -42,7 +42,7 @@ function AuthCard({ agentId, item, theme }: PluginTimelineItemProps<z.infer<type
   if (!d || !d.failing) {
     return (
       <Text style={[s.muted, { paddingVertical: 4 }]}>
-        {d ? `Lỗi đăng nhập ở lượt này đã xử lý · chat đang dùng ${d.label}.` : "Lỗi đăng nhập tài khoản."}
+        {d ? `Lỗi đăng nhập ở lượt này đã xử lý · chat đang dùng ${d.label}. Nhắn tiếp nếu chat chưa chạy lại.` : "Lỗi đăng nhập tài khoản."}
       </Text>
     );
   }
