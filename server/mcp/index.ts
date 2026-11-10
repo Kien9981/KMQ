@@ -252,7 +252,7 @@ export function contributeMcp(server: PluginServerContext): () => void {
     if (!read().probes[name] && checkable(entry)) await runChecks([name]);
     return about(name, read().probes[name], !!refresh);
   });
-  server.handle(mcpAskRpc, ({ text, provider }, ctx) => askToInstall(ctx.paseo, text, provider));
+  server.handle(mcpAskRpc, ({ text, provider, fix }, ctx) => askToInstall(ctx.paseo, text, provider, fix));
   server.handle(mcpAskOptionsRpc, (_input, ctx) => askOptions(ctx.paseo));
   server.handle(mcpSetSettingsRpc, (settings) => {
     update((d) => {

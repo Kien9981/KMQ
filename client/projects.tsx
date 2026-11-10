@@ -1,4 +1,4 @@
-﻿import type { PluginTheme } from "@getpaseo/plugin";
+import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
@@ -8,7 +8,7 @@ import { useStyles, ZONE, tint, type Styles } from "./styles";
 import { Section } from "./ui";
 
 /** Rows shown before the project list starts to scroll. */
-const VISIBLE = 6;
+const VISIBLE = 10;
 
 /** One cell: a small zone-colored label over the value, muted when it just follows the default. */
 function Cell({ label, value, color, own, s }: { label: string; value: string; color: string; own: boolean; s: Styles }) {
@@ -33,7 +33,7 @@ export function ProjectsTab({ theme, compact }: { theme: PluginTheme; compact: b
   const orch = useOrchestration();
   const setStyle = useSetProjectStyle();
   const [open, setOpen] = useState<string | null>(null);
-  // Height of one closed row, measured, so the list shows 6 rows and scrolls past that.
+  // Height of one closed row, measured, so the list shows 10 rows and scrolls past that.
   const [rowH, setRowH] = useState(0);
 
   const f = folders.data;

@@ -170,7 +170,12 @@ export const mcpAboutRpc = defineRpc({
 export const mcpAskRpc = defineRpc({
   name: "kmq.mcp.ask",
   /** provider: "account/model", e.g. "claude-tk2/claude-opus-5-5". */
-  input: z.object({ text: z.string().min(2), provider: z.string().optional() }),
+  input: z.object({
+    text: z.string().min(2),
+    provider: z.string().optional(),
+    /** Set when fixing a server that fails its check, instead of installing a new one. */
+    fix: z.object({ name: z.string(), error: z.string().nullable() }).optional(),
+  }),
   output: z.object({ agentId: z.string() }),
 });
 

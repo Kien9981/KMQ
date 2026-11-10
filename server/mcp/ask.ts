@@ -28,6 +28,26 @@ MCP đã có trên máy: ${have}. Nếu trùng cái người dùng muốn thì b
 Người dùng hay điều khiển từ iPhone: mọi câu hỏi cần trả lời đều đánh số lựa chọn để họ trả lời bằng một số. Trả lời tiếng Việt, ngắn gọn.`;
 }
 
+function fixPrompt(name: string, error: string | null): string {
+  const files = configFiles()
+    .map((f) => `- ${f.label} (${f.family === "claude" ? "JSON, khoá mcpServers" : "TOML, bảng [mcp_servers.<tên>]"}): ${f.file}`)
+    .join("\n");
+  const entry = catalog().find((e) => e.name === name);
+  return `MCP server "${name}" trên máy Windows này đang lỗi khi KMQ (plugin quản lý của Paseo) kiểm tra.
+Lỗi: ${error ?? "không rõ"}
+Config hiện tại: ${entry ? JSON.stringify(entry.config, null, 2) : "không tìm thấy"}
+
+Config của các tài khoản:
+${files}
+
+Làm theo thứ tự:
+1. Tự chẩn đoán: chạy thử đúng lệnh trong config, xem lệnh/đường dẫn có tồn tại không (where, Test-Path), thiếu runtime (node, uv, python), sai phiên bản, thiếu biến môi trường, app đi kèm (vd Blender, Unity) chưa mở hoặc chưa bật add-on/plugin.
+2. Báo ngắn nguyên nhân. Trước khi tải hay cài phần mềm, nói rõ cài gì, từ đâu, rồi DỪNG chờ người dùng gõ đồng ý. Việc người dùng phải tự làm trong app (bật add-on, bấm Connect…) thì hướng dẫn từng bước đánh số.
+3. Nếu phải sửa config: sao lưu file trước (chép sang ${join(kmqHome, "backups")} với hậu tố .bak-<thời gian>), chỉ sửa mục "${name}", sửa ở mọi tài khoản có mục này.
+4. Kiểm tra lại: gửi initialize và tools/list qua stdio (hoặc gọi URL), báo đã chạy chưa và có bao nhiêu tool.
+Người dùng hay điều khiển từ iPhone: câu hỏi nào cũng đánh số lựa chọn. Trả lời tiếng Việt, ngắn gọn.`;
+}
+
 const DEFAULT = "claude/claude-sonnet-5-5";
 
 /** Every account Paseo can run, with the models it offers; accounts whose list fails are left out. */
@@ -48,14 +68,19 @@ export async function askOptions(paseo: PaseoApi) {
   return { accounts: out.filter((x): x is NonNullable<typeof x> => !!x) };
 }
 
-export async function askToInstall(paseo: PaseoApi, text: string, provider = DEFAULT): Promise<{ agentId: string }> {
+export async function askToInstall(
+  paseo: PaseoApi,
+  text: string,
+  provider = DEFAULT,
+  fix?: { name: string; error: string | null },
+): Promise<{ agentId: string }> {
   mkdirSync(workDir, { recursive: true });
   const agent = await paseo.agents.create({
     cwd: workDir,
-    title: `Cài MCP: ${text.slice(0, 60)}`,
+    title: fix ? `Sửa MCP: ${fix.name}` : `Cài MCP: ${text.slice(0, 60)}`,
     // Paseo wants "provider/model".
     config: { provider: provider.includes("/") ? provider : DEFAULT },
-    prompt: prompt(text),
+    prompt: fix ? fixPrompt(fix.name, fix.error) : prompt(text),
   });
   return { agentId: agent.id };
 }

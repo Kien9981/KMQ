@@ -122,6 +122,7 @@ function ServerRow({
   onCheck,
   onRemove,
   onInstall,
+  onFix,
   s,
 }: {
   index: number;
@@ -133,6 +134,7 @@ function ServerRow({
   onCheck(): void;
   onRemove(): void;
   onInstall(): void;
+  onFix(): void;
   s: Styles;
 }) {
   const h = v.health;
@@ -164,6 +166,7 @@ function ServerRow({
         <View style={s.grow} />
         <IconButton icon="Info" label={`Thông tin ${v.name}`} onPress={onInfo} s={s} />
         <IconButton icon="Share" label={`Xuất ${v.name} để gửi người khác`} onPress={onExport} s={s} />
+        {live && h.state === "down" ? <IconButton icon="Wrench" label={`Nhờ agent sửa ${v.name}`} text="Sửa" onPress={onFix} s={s} /> : null}
         {live ? <IconButton icon="RefreshCw" label={`Kiểm tra ${v.name}`} onPress={onCheck} s={s} /> : null}
         <IconButton icon="Trash2" label={`Xoá ${v.name}`} tone="danger" onPress={onRemove} s={s} />
       </View>
@@ -614,6 +617,7 @@ export function McpTab({ theme, compact, navigation }: { theme: PluginTheme; com
   const [info, setInfo] = useState<ServerView | null>(null);
   const [exporting, setExporting] = useState<string[] | null>(null);
   const [adding, setAdding] = useState(false);
+  const askRpc = useRpc(mcpAskRpc);
 
   const onError = (e: unknown) => toast.show(errText(e), { variant: "error" });
   const onOverview = { onSuccess: (d: Awaited<ReturnType<typeof check>>) => qc.setQueryData([...KEY, "overview"], d), onError };
@@ -633,6 +637,14 @@ export function McpTab({ theme, compact, navigation }: { theme: PluginTheme; com
       setConfirming(null);
       onError(e);
     },
+  });
+  const fixing = useMutation({
+    mutationFn: (v: ServerView) => askRpc({ text: `sửa ${v.name}`, fix: { name: v.name, error: v.health.error } }),
+    onSuccess: (r) => {
+      toast.show("Đã mở chat sửa MCP. Agent sẽ hỏi trước khi tải phần mềm.", { variant: "success" });
+      navigation?.openAgent({ agentId: r.agentId });
+    },
+    onError,
   });
   const installMut = useMutation({
     mutationFn: (names: string[]) => install({ names }),
@@ -695,6 +707,7 @@ export function McpTab({ theme, compact, navigation }: { theme: PluginTheme; com
             onCheck={() => checking.mutate(v.name)}
             onRemove={() => setConfirming(v)}
             onInstall={() => setInstalling([v.name])}
+            onFix={() => fixing.mutate(v)}
             s={s}
           />
         ))}
