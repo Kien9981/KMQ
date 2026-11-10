@@ -269,9 +269,10 @@ function ExportModal({ open, initial, servers, onClose, s }: { open: boolean; in
   const toast = useToast();
   const exportRpc = useRpc(mcpExportRpc);
   const [picked, setPicked] = useState<string[] | null>(null);
+  const [note, setNote] = useState("");
   const names = picked ?? initial;
   const exporting = useMutation({
-    mutationFn: () => exportRpc({ names }),
+    mutationFn: () => exportRpc({ names, note: note.trim() || undefined }),
     onSuccess: async (r) => {
       try {
         await copyText(r.json);
@@ -283,10 +284,13 @@ function ExportModal({ open, initial, servers, onClose, s }: { open: boolean; in
   });
   const close = () => {
     setPicked(null);
+    setNote("");
     exporting.reset();
     onClose();
   };
   const r = exporting.data;
+  const usable = servers.filter((v) => !v.codexOnly);
+  const chosen = usable.filter((v) => names.includes(v.name));
   return (
     <Modal title="Xuất MCP để gửi người khác" open={open} onOpenChange={(o) => !o && close()}>
       <Modal.Content>
@@ -325,21 +329,41 @@ function ExportModal({ open, initial, servers, onClose, s }: { open: boolean; in
           <View style={{ gap: 10 }}>
             <Text style={s.muted}>Chọn MCP muốn gửi:</Text>
             <View style={s.wrap}>
-              {servers
-                .filter((v) => !v.codexOnly)
-                .map((v) => (
-                  <Chip
-                    key={v.name}
-                    label={v.name}
-                    on={names.includes(v.name)}
-                    onPress={() => setPicked(names.includes(v.name) ? names.filter((n) => n !== v.name) : [...names, v.name])}
-                    s={s}
-                  />
-                ))}
+              {usable.map((v) => (
+                <Chip
+                  key={v.name}
+                  label={v.name}
+                  on={names.includes(v.name)}
+                  onPress={() => setPicked(names.includes(v.name) ? names.filter((n) => n !== v.name) : [...names, v.name])}
+                  s={s}
+                />
+              ))}
             </View>
-            <Text style={s.muted}>
-              Khoá API, token trong cấu hình được che đi. Lệnh trỏ tới file riêng trên máy bạn (vd C:\Users\…) thì người nhận phải có file đó ở đúng chỗ.
-            </Text>
+            {chosen.map((v) => (
+              <View key={v.name} style={{ gap: 2 }}>
+                <View style={s.row}>
+                  <Text style={s.strong}>{v.name}</Text>
+                  {v.setup.length ? (
+                    <Pill text="Cần cài thêm" color={s.c.statusWarning} s={s} />
+                  ) : (
+                    <Pill text="Tự chạy được" color={s.c.statusSuccess} s={s} />
+                  )}
+                </View>
+                {v.setup.length ? (
+                  <Text style={s.muted}>Máy người nhận sẽ tự mở chat để agent cài phần còn thiếu ({v.setup.join("; ")}).</Text>
+                ) : null}
+              </View>
+            ))}
+            <TextInput
+              style={[s.input, { minHeight: 56, textAlignVertical: "top", flex: 0 }]}
+              value={note}
+              onChangeText={setNote}
+              multiline
+              placeholder="Ghi chú cho người nhận (không bắt buộc), vd: mở Blender rồi bật add-on MCP"
+              placeholderTextColor={s.c.foregroundMuted}
+              accessibilityLabel="Ghi chú cho người nhận"
+            />
+            <Text style={s.muted}>Khoá API, token không được gửi đi. Khi cài, người nhận sẽ được hỏi điền khoá của họ.</Text>
             <ModalActions
               onCancel={close}
               confirm={exporting.isPending ? "Đang xuất…" : `Xuất ${names.length} MCP`}
@@ -430,8 +454,11 @@ function InstallModal({ open, onClose, navigation, s }: { open: boolean; onClose
     mutationFn: () => importRpc({ file: source?.file, text: source?.text, names: chosen.map((x) => x.name), fill }),
     onSuccess: (r) => {
       close();
-      toast.show(r.installedTo.length ? `Đã cài: ${r.installedTo.join(", ")}. Đang kiểm tra…` : "Không có gì mới để cài.", { variant: "success" });
       void qc.invalidateQueries({ queryKey: KEY });
+      if (r.agentId) {
+        toast.show("Đã thêm MCP. Mở chat để cài phần còn thiếu.", { variant: "success" });
+        navigation?.openAgent({ agentId: r.agentId });
+      } else toast.show(r.installedTo.length ? `Đã cài: ${r.installedTo.join(", ")}. Đang kiểm tra…` : "Không có gì mới để cài.", { variant: "success" });
     },
     onError: (e) => toast.show(errText(e), { variant: "error" }),
   });
@@ -503,6 +530,12 @@ function InstallModal({ open, onClose, navigation, s }: { open: boolean; onClose
               </Text>
               {preview.isLoading ? <Text style={s.muted}>Đang đọc…</Text> : null}
               {preview.error ? <Text style={s.error}>{errText(preview.error)}</Text> : null}
+              {preview.data?.note ? (
+                <View style={[s.card, { gap: 2 }]}>
+                  <Text style={s.heading}>GHI CHÚ NGƯỜI GỬI</Text>
+                  <Text style={s.text}>{preview.data.note}</Text>
+                </View>
+              ) : null}
               {list.map((x) => {
                 const on = !x.exists && !skip.includes(x.name);
                 return (
@@ -515,11 +548,11 @@ function InstallModal({ open, onClose, navigation, s }: { open: boolean; onClose
                     <Text style={s.muted} numberOfLines={1}>
                       {x.target}
                     </Text>
-                    {x.warnings.map((w) => (
-                      <Text key={w} style={[s.muted, { color: s.c.statusWarning }]}>
-                        ⚠ {w}
+                    {on && x.setup.length ? (
+                      <Text style={[s.muted, { color: s.c.statusWarning }]}>
+                        Cần cài thêm trên máy này ({x.setup.join("; ")}). Sau khi bấm cài, KMQ mở chat để agent làm nốt.
                       </Text>
-                    ))}
+                    ) : null}
                     {on
                       ? x.needs.map((k) => (
                           <TextInput
@@ -527,7 +560,7 @@ function InstallModal({ open, onClose, navigation, s }: { open: boolean; onClose
                             style={[s.input, { flex: 0 }]}
                             value={fill[`${x.name}.${k}`] ?? ""}
                             onChangeText={(val) => setFill({ ...fill, [`${x.name}.${k}`]: val })}
-                            placeholder={`Điền ${k} của bạn`}
+                            placeholder={`${k} của bạn (để trống nếu chưa có, điền sau)`}
                             placeholderTextColor={s.c.foregroundMuted}
                             autoCapitalize="none"
                             autoCorrect={false}
@@ -543,7 +576,7 @@ function InstallModal({ open, onClose, navigation, s }: { open: boolean; onClose
               </Pressable>
               <ModalActions
                 onCancel={close}
-                confirm={installing.isPending ? "Đang cài…" : `Cài ${chosen.length} MCP cho mọi tài khoản`}
+                confirm={installing.isPending ? "Đang cài…" : chosen.some((x) => x.setup.length) ? `Cài ${chosen.length} MCP (mở chat cài thêm)` : `Cài ${chosen.length} MCP cho mọi tài khoản`}
                 onConfirm={() => installing.mutate()}
                 busy={installing.isPending}
                 disabled={chosen.length === 0}

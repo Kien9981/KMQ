@@ -4,6 +4,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { accounts, kmqHome } from "../paseo";
 import { configFiles } from "./install";
+import type { SetupJob } from "./share";
 import { catalog } from "./sources";
 
 type PaseoApi = PluginHandlerContext["paseo"];
@@ -48,7 +49,49 @@ Làm theo thứ tự:
 Người dùng hay điều khiển từ iPhone: câu hỏi nào cũng đánh số lựa chọn. Trả lời tiếng Việt, ngắn gọn.`;
 }
 
+const NL = "\n";
+
+function setupPrompt(job: SetupJob): string {
+  const files = configFiles()
+    .map((f) => `- ${f.label} (${f.family === "claude" ? "JSON, khoá mcpServers" : "TOML, bảng [mcp_servers.<tên>]"}): ${f.file}`)
+    .join(NL);
+  const list = job.servers
+    .map(
+      (x) => `### ${x.name}${x.about ? NL + x.about : ""}
+Config gốc trên máy người gửi (đã điền khoá người nhận nhập, nếu có):
+${JSON.stringify(x.config, null, 2)}
+Còn thiếu trên máy này:
+${x.reasons.map((r) => `- ${r}`).join(NL)}`,
+    )
+    .join(NL + NL);
+  return `Người dùng vừa nhập MCP từ file người khác gửi${job.from ? ` (máy ${job.from})` : ""}. KMQ (plugin quản lý của Paseo) đã chép config vào mọi tài khoản, nhưng các MCP dưới đây cần cài thêm mới chạy được trên máy Windows này.
+${job.note ? `${NL}Ghi chú của người gửi:${NL}${job.note}${NL}` : ""}
+${list}
+
+Config của các tài khoản:
+${files}
+
+Làm theo thứ tự, từng MCP một:
+1. Đoán ra đây là MCP gì (tên, đường dẫn, gói, README trên GitHub/npm/PyPI) và cần gì: mã nguồn/script, runtime (node, uv, python), app đi kèm (vd Blender, Unity, Substance Painter) và add-on/plugin của app đó.
+2. Kiểm tra máy này đã có gì (where, Test-Path, tìm app đã cài). Báo ngắn còn thiếu gì. Trước khi tải hay cài phần mềm, nói rõ cài gì, từ đâu, rồi DỪNG chờ người dùng gõ đồng ý. Việc người dùng phải tự làm trong app (bật add-on, bấm Connect…) thì hướng dẫn từng bước đánh số.
+3. Sửa config cho đúng máy này (đường dẫn mới…). Sao lưu file trước (chép sang ${join(kmqHome, "backups")} với hậu tố .bak-<thời gian>), chỉ sửa mục của MCP đó, sửa ở mọi tài khoản có mục này. Không sửa hay xoá MCP khác.
+4. Kiểm tra: gửi initialize và tools/list qua stdio (hoặc gọi URL), báo đã chạy chưa và có bao nhiêu tool.
+Người dùng có thể không rành kỹ thuật và hay điều khiển từ iPhone: câu hỏi nào cũng đánh số lựa chọn. Trả lời tiếng Việt, ngắn gọn.`;
+}
+
 const DEFAULT = "claude/claude-sonnet-5-5";
+
+/** After importing a bundle: a chat that sets up what the config alone can't (local files, apps, add-ons). */
+export async function askToSetup(paseo: PaseoApi, job: SetupJob, provider = DEFAULT): Promise<{ agentId: string }> {
+  mkdirSync(workDir, { recursive: true });
+  const agent = await paseo.agents.create({
+    cwd: workDir,
+    title: `Cài MCP: ${job.servers.map((x) => x.name).join(", ").slice(0, 60)}`,
+    config: { provider },
+    prompt: setupPrompt(job),
+  });
+  return { agentId: agent.id };
+}
 
 /** Every account Paseo can run, with the models it offers; accounts whose list fails are left out. */
 export async function askOptions(paseo: PaseoApi) {

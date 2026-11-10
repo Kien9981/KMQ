@@ -22,9 +22,9 @@ import {
 import { accounts, kmqHome, projectForCwd, providerFamily, readJson, setPromptBlock, writeJson } from "../paseo";
 import { accountOfAgent } from "../accounts/switch";
 import { about, cachedSummary } from "./about";
-import { askOptions, askToInstall } from "./ask";
+import { askOptions, askToInstall, askToSetup } from "./ask";
 import { checkServer, emptyHealth, probes, type Probe } from "./health";
-import { exportServers, importServers, inbox, previewImport } from "./share";
+import { exportServers, importServers, inbox, previewImport, setupReasons } from "./share";
 import { installEverywhere, missingAccounts } from "./install";
 import { removeServer } from "./remove";
 import { catalog, describe, ownServerNames, type CatalogEntry } from "./sources";
@@ -113,6 +113,7 @@ function overview() {
     missing: missingAccounts(e).map((a) => a.id),
     codexOnly: e.codexOnly,
     disabled: e.disabled,
+    setup: setupReasons(e.config),
     health: running.has(e.name)
       ? { ...(data.health[e.name] ?? emptyHealth()), state: "checking" as const }
       : !checkable(e)
@@ -236,14 +237,17 @@ export function contributeMcp(server: PluginServerContext): () => void {
     if (result.installedTo.length) console.log(`[kmq] cài MCP: ${result.installedTo.join(", ")}`);
     return result;
   });
-  server.handle(mcpExportRpc, ({ names }) => exportServers(names, cachedSummary));
+  server.handle(mcpExportRpc, ({ names, note }) => exportServers(names, cachedSummary, note));
   server.handle(mcpInboxRpc, () => ({ files: inbox() }));
   server.handle(mcpImportPreviewRpc, (src) => previewImport(src));
-  server.handle(mcpImportRpc, (input) => {
-    const result = importServers(input);
+  server.handle(mcpImportRpc, async (input, ctx) => {
+    const { setup, ...result } = importServers(input);
     if (result.installedTo.length) console.log(`[kmq] cài MCP từ file: ${result.installedTo.join(", ")}`);
-    void runChecks(input.names);
-    return result;
+    const agent = setup ? await askToSetup(ctx.paseo, setup) : null;
+    // The setup chat fixes these and checks them itself.
+    const ready = input.names.filter((n) => !setup?.servers.some((x) => x.name === n));
+    if (ready.length) void runChecks(ready);
+    return { ...result, agentId: agent?.agentId ?? null };
   });
   server.handle(mcpAboutRpc, async ({ name, refresh }) => {
     const entry = catalog().find((e) => e.name === name);

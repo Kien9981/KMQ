@@ -27,6 +27,8 @@ export const ServerView = z.object({
   codexOnly: z.boolean(),
   /** Turned off in its source config. */
   disabled: z.boolean(),
+  /** Why it won't just run on someone else's machine (local files, an app that must run); empty means it will. */
+  setup: z.array(z.string()),
   health: Health,
 });
 export type ServerView = z.infer<typeof ServerView>;
@@ -105,7 +107,7 @@ export const mcpSetSettingsRpc = defineRpc({
 /** Writes the servers to a .kmq-mcp.json file in Downloads; secrets are blanked out. */
 export const mcpExportRpc = defineRpc({
   name: "kmq.mcp.export",
-  input: z.object({ names: z.array(z.string()).min(1) }),
+  input: z.object({ names: z.array(z.string()).min(1), note: z.string().optional() }),
   output: z.object({
     file: z.string(),
     json: z.string(),
@@ -132,13 +134,15 @@ export const ImportServer = z.object({
   /** Values the sender blanked out: "KEY". */
   needs: z.array(z.string()),
   warnings: z.array(z.string()),
+  /** Still needs setting up on this machine; an agent chat does it after install. */
+  setup: z.array(z.string()),
 });
 export type ImportServer = z.infer<typeof ImportServer>;
 
 export const mcpImportPreviewRpc = defineRpc({
   name: "kmq.mcp.import-preview",
   input: BundleSource,
-  output: z.object({ servers: z.array(ImportServer), from: z.string().nullable() }),
+  output: z.object({ servers: z.array(ImportServer), from: z.string().nullable(), note: z.string().nullable() }),
 });
 
 export const mcpImportRpc = defineRpc({
@@ -148,7 +152,8 @@ export const mcpImportRpc = defineRpc({
     /** "server.KEY" → value, for blanked-out secrets. */
     fill: z.record(z.string(), z.string()),
   }),
-  output: z.object({ installedTo: z.array(z.string()), backups: z.array(z.string()) }),
+  /** agentId: the chat opened to finish setting up servers that need more than a config entry. */
+  output: z.object({ installedTo: z.array(z.string()), backups: z.array(z.string()), agentId: z.string().nullable() }),
 });
 
 export const McpAbout = z.object({
