@@ -28,6 +28,7 @@ import { accounts, allProjects, isInside, kmqHome, normalize, providerFamily, re
 import { killTree } from "../mcp/health";
 import { addAccount, removeAccount } from "./add";
 import { isShared, shareHome } from "./homes";
+import { contributeUsage } from "./usage";
 import {
   accountOfAgent,
   agentAccounts,
@@ -449,6 +450,7 @@ async function moveAll(paseo: Paseo, from: string, to: string): Promise<{ moved:
 }
 
 export function contributeAccounts(server: PluginServerContext): () => void {
+  contributeUsage(server);
   server.handle(accountsOverviewRpc, ({ refresh }) => overview(!!refresh));
   server.handle(accountLoginRpc, ({ id }) => {
     startLogin(id);

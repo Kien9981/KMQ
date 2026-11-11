@@ -11,7 +11,7 @@ import {
   type OrchestrationOverview,
   type Style,
 } from "../../shared/orchestration";
-import { allProjects, kmqHome, normalize, paseoHome, projectForCwd, providerFamily, readJson, setPromptBlock, writeJson } from "../paseo";
+import { accounts, allProjects, kmqHome, normalize, paseoHome, projectForCwd, providerFamily, readJson, setPromptBlock, writeJson } from "../paseo";
 
 interface StoreFile {
   version: 1;
@@ -76,13 +76,34 @@ function styleFor(cwd: string, d: StoreFile): Style | undefined {
   return id ? d.styles.find((s) => s.id === id) : undefined;
 }
 
+/**
+ * A note that hands work to the `codex` CLI gets the list of Codex accounts, so when one hits its
+ * usage limit the leader reruns on the next account instead of stopping. Built per agent from
+ * Paseo's config, so a newly added account is picked up without editing the note.
+ */
+function codexAccountsNote(note: string): string {
+  if (!/codex/i.test(note)) return "";
+  const list = accounts().filter((a) => a.family === "codex" && existsSync(join(a.configDir, "auth.json")));
+  if (list.length < 2) return "";
+  const lines = list.map((a, i) => `  ${i + 1}. ${a.label}: CODEX_HOME="${a.configDir}"`);
+  return [
+    "",
+    "",
+    "Tài khoản Codex (KMQ tự cập nhật):",
+    ...lines,
+    "- Mặc định `codex` dùng tài khoản 1. Nếu Codex báo hết giới hạn (usage limit / rate limit / quota, \"You've hit your usage limit\"...), chạy lại đúng lệnh đó với tài khoản kế tiếp bằng cách đặt biến môi trường trước lệnh, ví dụ: `CODEX_HOME=\"<thư mục>\" codex exec ...` (Bash) hoặc `$env:CODEX_HOME=\"<thư mục>\"; codex exec ...` (PowerShell).",
+    "- Thử lần lượt đến hết danh sách. Báo người dùng đã chuyển sang tài khoản nào. Chỉ dừng khi mọi tài khoản đều hết giới hạn, kèm lỗi cụ thể.",
+  ].join("\n");
+}
+
 function injectStyle({ request }: { request: PluginBeforeRequests["agent.create"] }) {
   const config = { ...request.config };
   const family = providerFamily(String(config.provider));
   const style = styleFor(config.cwd, read());
   const applies = !!style && (style.target === "all" || style.target === family);
   // Always drop the old plugin's block, so an agent never gets two leader notes.
-  const next = setPromptBlock(setPromptBlock(config.systemPrompt, "leader-mode", null), NOTE_TAG, applies ? style!.note : null);
+  const body = applies ? style!.note + codexAccountsNote(style!.note) : null;
+  const next = setPromptBlock(setPromptBlock(config.systemPrompt, "leader-mode", null), NOTE_TAG, body);
   if (next === (config.systemPrompt ?? "")) return;
   config.systemPrompt = next;
   return { ...request, config };
