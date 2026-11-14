@@ -5,6 +5,7 @@ import { useMemo } from "react";
 export const ZONE = {
   accounts: "#3B82F6",
   folders: "#F59E0B",
+  architecture: "#06B6D4",
   orchestration: "#8B5CF6",
   mcp: "#10B981",
   skills: "#EC4899",

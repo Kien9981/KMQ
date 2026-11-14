@@ -1,5 +1,6 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { contributeAccounts } from "./server/accounts";
+import { contributeArchitecture } from "./server/architecture";
 import { contributeFolders } from "./server/folders";
 import { contributeMcp } from "./server/mcp";
 import { contributeOrchestration } from "./server/orchestration";
@@ -12,6 +13,7 @@ export default function contribute(server: PluginServerContext) {
     contributeMcp(server),
     contributeFolders(server),
     contributeOrchestration(server),
+    contributeArchitecture(server),
     contributeAccounts(server),
     contributeSkills(server),
     contributeStatus(server),

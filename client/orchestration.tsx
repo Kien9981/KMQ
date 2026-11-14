@@ -39,7 +39,7 @@ function label(s: Style | undefined): string {
   return s ? `${s.icon} ${s.name}` : "không dùng";
 }
 
-/** Text for a project's Điều phối cell. */
+/** Text for a project's Vai trò cell. */
 export function orchCellText(pick: string, d: OrchestrationOverview): string {
   if (pick === "none") return "Không dùng";
   if (pick === "default") return `Mặc định · ${label(d.styles.find((s) => s.id === d.defaultStyle))}`;
@@ -106,7 +106,7 @@ function StyleCard({ x, isDefault, usedBy, onEdit, onDelete, s }: { x: Style; is
   );
 }
 
-/** The global Điều phối tab: styles, and which one every project gets by default. */
+/** The Vai trò tab: styles, and which one every project gets by default. */
 export function OrchestrationTab({ theme, compact }: { theme: PluginTheme; compact: boolean }) {
   const s = useStyles(theme, compact);
   const qc = useQueryClient();
@@ -148,7 +148,7 @@ export function OrchestrationTab({ theme, compact }: { theme: PluginTheme; compa
       <Section
         title="Mặc định cho mọi project"
         color={ZONE.orchestration}
-        hint="Kiểu điều phối là bản hướng dẫn KMQ thêm vào system prompt của agent mới: ai làm leader, giao việc gì cho ai, gọi thế nào. Project nào muốn khác thì chỉnh ở khung Theo project."
+        hint="Vai trò là bản hướng dẫn KMQ thêm vào system prompt của agent mới: ai làm leader, giao việc gì cho ai, gọi thế nào. Project nào muốn khác thì chỉnh ở bảng Project."
         s={s}
       >
         <View style={s.wrap}>
@@ -160,12 +160,12 @@ export function OrchestrationTab({ theme, compact }: { theme: PluginTheme; compa
       </Section>
 
       <Section
-        title="Các kiểu điều phối"
+        title="Các vai trò"
         color={ZONE.orchestration}
         count={d.styles.length}
         right={
           <ZoneButton
-            label="Kiểu mới"
+            label="Vai trò mới"
             icon="Plus"
             color={ZONE.orchestration}
             onPress={() => {
@@ -193,7 +193,7 @@ export function OrchestrationTab({ theme, compact }: { theme: PluginTheme; compa
         ))}
       </Section>
 
-      <Modal title={draft?.id ? "Sửa kiểu điều phối" : "Kiểu điều phối mới"} open={!!draft} onOpenChange={(o) => !o && setDraft(null)}>
+      <Modal title={draft?.id ? "Sửa vai trò" : "Vai trò mới"} open={!!draft} onOpenChange={(o) => !o && setDraft(null)}>
         <Modal.Content>
           {draft ? (
             <View style={{ gap: 10 }}>
@@ -204,7 +204,7 @@ export function OrchestrationTab({ theme, compact }: { theme: PluginTheme; compa
                   onChangeText={(name) => setDraft({ ...draft, name })}
                   placeholder="Tên kiểu, vd Leader + Codex vẽ"
                   placeholderTextColor={ph}
-                  accessibilityLabel="Tên kiểu điều phối"
+                  accessibilityLabel="Tên vai trò"
                 />
               </View>
               <View style={s.wrap}>

@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { AccountsTab } from "./accounts";
+import { ArchitectureTab } from "./architecture";
 import { FoldersTab } from "./folders";
 import { McpTab } from "./mcp";
 import { OrchestrationTab } from "./orchestration";
@@ -14,7 +15,8 @@ import { useStyles, ZONE, tint } from "./styles";
 const TABS = [
   { id: "accounts", label: "Tài khoản", icon: "Users" },
   { id: "folders", label: "Đính kèm", icon: "Paperclip" },
-  { id: "orchestration", label: "Điều phối", icon: "Workflow" },
+  { id: "architecture", label: "Kiến trúc", icon: "Workflow" },
+  { id: "orchestration", label: "Vai trò", icon: "UserCog" },
   { id: "mcp", label: "MCP", icon: "Plug" },
   { id: "skills", label: "Skill", icon: "Sparkles" },
 ] as const;
@@ -93,7 +95,7 @@ export function KmqScreen({ theme, layout, params, navigation }: PluginScreenPro
           <LostMcpList s={s} />
         </View>
       ) : null}
-      {/* Projects sit above the tabs: one place to set a project's Đính kèm and Điều phối together. */}
+      {/* Projects sit above the tabs: one place to set a project's Đính kèm, Kiến trúc and Vai trò together. */}
       <ProjectsTab theme={theme} compact={layout.compact} />
       <View style={[s.row, { gap: 6, flexWrap: "wrap" }]}>
         {TABS.map((t) => {
@@ -133,6 +135,8 @@ export function KmqScreen({ theme, layout, params, navigation }: PluginScreenPro
         <SkillsTab theme={theme} compact={layout.compact} />
       ) : tab === "orchestration" ? (
         <OrchestrationTab theme={theme} compact={layout.compact} />
+      ) : tab === "architecture" ? (
+        <ArchitectureTab theme={theme} compact={layout.compact} navigation={navigation} />
       ) : (
         <FoldersTab theme={theme} compact={layout.compact} />
       )}

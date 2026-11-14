@@ -55,12 +55,22 @@ export default function contribute(client: PluginClientContext) {
     }),
     client.addCommandCenterItem({
       id: "open-kmq-orchestration",
-      title: "KMQ: Điều phối agent",
-      icon: "Users",
-      keywords: ["leader", "phối hợp", "điều phối", "orchestration", "kmq"],
+      title: "KMQ: Vai trò",
+      icon: "UserCog",
+      keywords: ["vai trò", "leader", "phối hợp", "điều phối", "orchestration", "kmq"],
       context: "global",
       onSelect({ openScreen }) {
         openScreen({ screenId: "main", params: { tab: "orchestration", at: String(Date.now()) } });
+      },
+    }),
+    client.addCommandCenterItem({
+      id: "open-kmq-architecture",
+      title: "KMQ: Kiến trúc",
+      icon: "Workflow",
+      keywords: ["kiến trúc", "architecture", "pipeline", "quy trình", "kmq"],
+      context: "global",
+      onSelect({ openScreen }) {
+        openScreen({ screenId: "main", params: { tab: "architecture", at: String(Date.now()) } });
       },
     }),
     client.addCommandCenterItem({

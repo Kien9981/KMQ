@@ -2,6 +2,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
+import { archCellText, ArchPicker, useArchitecture, useSetProjectArch } from "./architecture";
 import { folderCellText, TagChips, useFolders, useSetProjectTags } from "./folders";
 import { orchCellText, StylePicker, useOrchestration, useSetProjectStyle } from "./orchestration";
 import { useStyles, ZONE, tint, type Styles } from "./styles";
@@ -23,7 +24,7 @@ function Cell({ label, value, color, own, s }: { label: string; value: string; c
 }
 
 /**
- * Every project with both of its settings side by side (Đính kèm, Điều phối), so one place sets a project up.
+ * Every project with its settings side by side (Đính kèm, Kiến trúc, Vai trò), so one place sets a project up.
  * Tap a row to change it.
  */
 export function ProjectsTab({ theme, compact }: { theme: PluginTheme; compact: boolean }) {
@@ -32,17 +33,21 @@ export function ProjectsTab({ theme, compact }: { theme: PluginTheme; compact: b
   const setTags = useSetProjectTags();
   const orch = useOrchestration();
   const setStyle = useSetProjectStyle();
+  const arch = useArchitecture();
+  const setArch = useSetProjectArch();
   const [open, setOpen] = useState<string | null>(null);
   // Height of one closed row, measured, so the list shows 10 rows and scrolls past that.
   const [rowH, setRowH] = useState(0);
 
   const f = folders.data;
   const o = orch.data;
-  if (!f || !o) return <Text style={s.muted}>Đang tải…</Text>;
+  const ar = arch.data;
+  if (!f || !o || !ar) return <Text style={s.muted}>Đang tải…</Text>;
   const pickOf = (path: string) => o.projects.find((p) => p.path === path)?.pick ?? "default";
+  const archOf = (path: string) => ar.projects.find((p) => p.path === path)?.arch ?? null;
   // KMQ's own work folders (e.g. the "Cài MCP" chat's mcp-setup) aren't the user's projects.
   const projects = f.projects.filter((p) => !/[\\/]\.paseo[\\/]kmq([\\/]|$)/i.test(p.path));
-  const own = projects.filter((p) => p.tags.length > 0 || pickOf(p.path) !== "default").length;
+  const own = projects.filter((p) => p.tags.length > 0 || pickOf(p.path) !== "default" || archOf(p.path) !== null).length;
   const color = ZONE.project;
 
   return (
@@ -50,7 +55,7 @@ export function ProjectsTab({ theme, compact }: { theme: PluginTheme; compact: b
       title="Project"
       color={color}
       count={projects.length}
-      hint="Mỗi project chọn thẻ đính kèm (agent mới thấy các thư mục trong thẻ) và kiểu điều phối (để trống thì dùng mặc định ở tab Điều phối). Bấm vào project để đổi."
+      hint="Mỗi project chọn thẻ đính kèm (agent mới thấy các thư mục trong thẻ) và kiến trúc (agent mới đi theo quy trình đó khi làm asset) và vai trò (để trống thì dùng mặc định ở tab Vai trò). Bấm vào project để đổi."
       right={own ? <Text style={s.muted}>{own} project chỉnh riêng</Text> : null}
       s={s}
     >
@@ -63,6 +68,7 @@ export function ProjectsTab({ theme, compact }: { theme: PluginTheme; compact: b
         {projects.map((p, i) => {
           const isOpen = open === p.path;
           const pick = pickOf(p.path);
+          const archId = archOf(p.path);
           return (
             <View
               key={p.path}
@@ -84,7 +90,8 @@ export function ProjectsTab({ theme, compact }: { theme: PluginTheme; compact: b
                   {p.name}
                 </Text>
                 <Cell label="ĐÍNH KÈM" value={folderCellText(p.tags, f.tags)} color={ZONE.folders} own={p.tags.length > 0} s={s} />
-                <Cell label="ĐIỀU PHỐI" value={orchCellText(pick, o)} color={ZONE.orchestration} own={pick !== "default"} s={s} />
+                <Cell label="KIẾN TRÚC" value={archCellText(archId, ar)} color={ZONE.architecture} own={archId !== null} s={s} />
+                <Cell label="VAI TRÒ" value={orchCellText(pick, o)} color={ZONE.orchestration} own={pick !== "default"} s={s} />
               </Pressable>
               {isOpen ? (
                 <View style={{ gap: 12, paddingHorizontal: 12, paddingBottom: 12, paddingLeft: 38 }}>
@@ -96,7 +103,11 @@ export function ProjectsTab({ theme, compact }: { theme: PluginTheme; compact: b
                     <TagChips tags={f.tags} value={p.tags} onChange={(next) => setTags.mutate({ projectRoot: p.path, tags: next })} s={s} />
                   </View>
                   <View style={{ gap: 6 }}>
-                    <Text style={{ color: ZONE.orchestration, fontSize: 12, fontWeight: "700" }}>Điều phối</Text>
+                    <Text style={{ color: ZONE.architecture, fontSize: 12, fontWeight: "700" }}>Kiến trúc</Text>
+                    <ArchPicker d={ar} value={archId} onChange={(next) => setArch.mutate({ projectRoot: p.path, archId: next })} s={s} />
+                  </View>
+                  <View style={{ gap: 6 }}>
+                    <Text style={{ color: ZONE.orchestration, fontSize: 12, fontWeight: "700" }}>Vai trò</Text>
                     <StylePicker d={o} value={pick} onChange={(next) => setStyle.mutate({ projectRoot: p.path, pick: next })} s={s} />
                   </View>
                 </View>

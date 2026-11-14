@@ -1,0 +1,14 @@
+{
+  "name": "midpoly_handpaint",
+  "description": "Prop midpoly vẽ tay nhiều bộ phận (đo từ xe XE1 / xelan_stp.blend)",
+  "texture_size": 1024,
+  "max_total_tris": 20000,
+  "max_object_tris": 15000,
+  "texel_density": { "min": 45, "max": 90, "materials": ["xe"] },
+  "ngon": "warn",
+  "allow_open_edges": true,
+  "allowed_materials": ["xe", "tb", "Material.001"],
+  "forbidden_material_patterns": ["uv_checker", "^Material\\.\\d+$", "^uv$"],
+  "require_high_low_pairs": true,
+  "uv_bounds_tolerance": 0.001
+}
