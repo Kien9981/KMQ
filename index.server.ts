@@ -3,6 +3,7 @@ import { contributeAccounts } from "./server/accounts";
 import { contributeFolders } from "./server/folders";
 import { contributeMcp } from "./server/mcp";
 import { contributeOrchestration } from "./server/orchestration";
+import { contributeSkills } from "./server/skills";
 import { contributeStatus } from "./server/status";
 
 // Each KMQ module registers its own RPCs and hooks; more modules plug in here.
@@ -12,6 +13,7 @@ export default function contribute(server: PluginServerContext) {
     contributeFolders(server),
     contributeOrchestration(server),
     contributeAccounts(server),
+    contributeSkills(server),
     contributeStatus(server),
   ];
   return () => {

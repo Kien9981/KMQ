@@ -7,7 +7,8 @@ import { FoldersTab } from "./folders";
 import { McpTab } from "./mcp";
 import { OrchestrationTab } from "./orchestration";
 import { ProjectsTab } from "./projects";
-import { useStatus } from "./status";
+import { SkillsTab } from "./skills";
+import { LostMcpList, useStatus } from "./status";
 import { useStyles, ZONE, tint } from "./styles";
 
 const TABS = [
@@ -15,6 +16,7 @@ const TABS = [
   { id: "folders", label: "Đính kèm", icon: "Paperclip" },
   { id: "orchestration", label: "Điều phối", icon: "Workflow" },
   { id: "mcp", label: "MCP", icon: "Plug" },
+  { id: "skills", label: "Skill", icon: "Sparkles" },
 ] as const;
 
 type TabId = (typeof TABS)[number]["id"];
@@ -84,6 +86,13 @@ export function KmqScreen({ theme, layout, params, navigation }: PluginScreenPro
           <Text style={{ color: s.c.statusWarning, fontSize: 12, fontWeight: "600" }}>Xem</Text>
         </Pressable>
       ) : null}
+      {status.data?.mcpLost.length ? (
+        <View style={[{ gap: 6, padding: 10, borderRadius: 10, backgroundColor: tint("#F59E0B", 0.12) }]}>
+          <Text style={s.strong}>Chat bị mất kết nối MCP</Text>
+          <Text style={s.muted}>MCP chưa kịp khởi động khi chat mở. Nối lại sẽ mở lại chat, lịch sử giữ nguyên.</Text>
+          <LostMcpList s={s} />
+        </View>
+      ) : null}
       {/* Projects sit above the tabs: one place to set a project's Đính kèm and Điều phối together. */}
       <ProjectsTab theme={theme} compact={layout.compact} />
       <View style={[s.row, { gap: 6, flexWrap: "wrap" }]}>
@@ -120,6 +129,8 @@ export function KmqScreen({ theme, layout, params, navigation }: PluginScreenPro
         <McpTab theme={theme} compact={layout.compact} navigation={navigation} />
       ) : tab === "accounts" ? (
         <AccountsTab theme={theme} compact={layout.compact} />
+      ) : tab === "skills" ? (
+        <SkillsTab theme={theme} compact={layout.compact} />
       ) : tab === "orchestration" ? (
         <OrchestrationTab theme={theme} compact={layout.compact} />
       ) : (
