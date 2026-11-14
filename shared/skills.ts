@@ -13,8 +13,6 @@ export const Skill = z.object({
   path: z.string(),
   /** For "cloud": the account folders on claude.ai that hold it. */
   accounts: z.number().optional(),
-  /** For "cloud": hidden by the user, so KMQ stopped copying it. */
-  hidden: z.boolean().optional(),
   modified: z.number(),
 });
 export type Skill = z.infer<typeof Skill>;
@@ -27,5 +25,3 @@ export const skillsOverviewRpc = defineRpc({ name: "kmq.skills.overview", input:
 /** Local/codex: moves the folder to KMQ's backups. Cloud: removes KMQ's copy and stops copying it. */
 export const skillDeleteRpc = defineRpc({ name: "kmq.skills.delete", input: z.object({ id: z.string() }), output: Overview });
 
-/** Cloud only: copy a hidden skill to every account again. */
-export const skillRestoreRpc = defineRpc({ name: "kmq.skills.restore", input: z.object({ id: z.string() }), output: Overview });

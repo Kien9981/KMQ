@@ -7,7 +7,7 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { skillDeleteRpc, skillRestoreRpc, skillsOverviewRpc, type Skill, type SkillsOverview } from "../../shared/skills";
+import { skillDeleteRpc, skillsOverviewRpc, type Skill, type SkillsOverview } from "../../shared/skills";
 import { mainClaudeDir } from "../accounts/homes";
 import { kmqHome, readJson, writeJson } from "../paseo";
 
@@ -120,7 +120,6 @@ function modified(dir: string): number {
 
 function overview(): SkillsOverview {
   const cloud = cloudSkills();
-  const { hidden } = readStore();
   const skills: Skill[] = [];
   for (const name of dirs(claudeSkills)) {
     if (name === "synced") continue;
@@ -137,11 +136,6 @@ function overview(): SkillsOverview {
       accounts: m ? c?.accounts : undefined,
       modified: modified(dir),
     });
-  }
-  for (const name of hidden) {
-    const c = cloud.get(name);
-    if (!c || skills.some((s) => s.name === name)) continue;
-    skills.push({ id: `cloud:${name}`, name, description: c.description, kind: "cloud", path: c.dir, accounts: c.accounts, hidden: true, modified: modified(c.dir) });
   }
   for (const name of dirs(codexSkills)) {
     const dir = join(codexSkills, name);
@@ -203,12 +197,5 @@ export function contributeSkills(server: PluginServerContext): () => void {
     return overview();
   });
   server.handle(skillDeleteRpc, ({ id }) => remove(id));
-  server.handle(skillRestoreRpc, ({ id }) => {
-    const { kind, name } = parseId(id);
-    if (kind !== "cloud") throw new Error("Chỉ khôi phục được skill từ claude.ai.");
-    setHidden(name, false);
-    sync();
-    return overview();
-  });
   return () => clearInterval(timer);
 }
