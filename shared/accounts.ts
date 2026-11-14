@@ -115,9 +115,23 @@ export const accountAddRpc = defineRpc({
 export const accountRemoveRpc = defineRpc({ name: "kmq.accounts.remove", input: z.object({ id: z.string() }), output: Overview });
 
 /** What needs the user now, polled by the sidebar: MCP servers that are down. */
-const Status = z.object({ mcpDown: z.array(z.string()) });
+const Status = z.object({
+  mcpDown: z.array(z.string()),
+  /** Claude chats whose MCP server failed to connect when the session opened. */
+  mcpLost: z.array(z.object({ agentId: z.string(), title: z.string(), servers: z.array(z.string()) })),
+});
 export type KmqStatus = z.infer<typeof Status>;
 export const kmqStatusRpc = defineRpc({ name: "kmq.status", input: z.object({}), output: Status });
+
+/** Reopens a chat so the MCP servers it lost start again; history stays. */
+export const mcpReconnectRpc = defineRpc({ name: "kmq.mcp.reconnect", input: z.object({ agentId: z.string() }), output: z.object({ ok: z.boolean() }) });
+
+/** Stops warning that this chat lost these MCP servers. */
+export const mcpDismissLostRpc = defineRpc({
+  name: "kmq.mcp.dismiss-lost",
+  input: z.object({ agentId: z.string(), servers: z.array(z.string()) }),
+  output: z.object({ ok: z.boolean() }),
+});
 
 // ---- Lost sign-in, shown inside the chat itself ----
 

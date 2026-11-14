@@ -9,7 +9,8 @@ import { useStatus } from "./client/status";
 function KmqItem({ currentScreen, openScreen, theme }: PluginSidebarItemProps) {
   const status = useStatus();
   const down = status.data?.mcpDown ?? [];
-  const color = down.length ? theme.colors.statusWarning : null;
+  const lost = status.data?.mcpLost ?? [];
+  const color = down.length || lost.length ? theme.colors.statusWarning : null;
   return (
     <SidebarRow
       icon="Boxes"

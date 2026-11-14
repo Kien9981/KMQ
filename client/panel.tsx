@@ -3,7 +3,7 @@ import { useWorkspace } from "@getpaseo/plugin/client";
 import { ScrollView, Text } from "react-native";
 import { TagChips, useFolders, useSetProjectTags } from "./folders";
 import { StylePicker, useOrchestration, useSetProjectStyle } from "./orchestration";
-import { useStatus } from "./status";
+import { LostMcpList, useStatus } from "./status";
 import { useStyles } from "./styles";
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
@@ -23,6 +23,7 @@ export function KmqPanel({ theme, workspaceId }: PluginWorkspacePanelProps) {
   const myPick = orch.data?.projects.find((p) => same(p.path, projectRoot))?.pick ?? "default";
   const name = String(projectName ?? "");
   const down = status.data?.mcpDown ?? [];
+  const lost = status.data?.mcpLost ?? [];
 
   return (
     <ScrollView style={s.screen} contentContainerStyle={s.body}>
@@ -44,10 +45,12 @@ export function KmqPanel({ theme, workspaceId }: PluginWorkspacePanelProps) {
       {status.data ? (
         down.length ? (
           <Text style={s.error}>● Không chạy: {down.join(", ")}</Text>
-        ) : (
+        ) : lost.length ? null : (
           <Text style={s.muted}>Mọi MCP server đều chạy.</Text>
         )
       ) : null}
+      {lost.length ? <Text style={s.muted}>Chat mở lúc MCP chưa kịp khởi động nên không có công cụ của nó:</Text> : null}
+      <LostMcpList s={s} />
     </ScrollView>
   );
 }
