@@ -9,12 +9,18 @@ import { z } from "zod";
 export const StepMode = z.enum(["fixed", "free"]);
 export type StepMode = z.infer<typeof StepMode>;
 
+/** step = một việc; output = hộp đầu ra gắn cuối nhánh, mỗi hộp là một kết quả cần thử. */
+export const StepKind = z.enum(["step", "output"]);
+
 export const LabStep = z.object({
   id: z.string(),
   parent: z.string().nullable(),
+  kind: StepKind,
   title: z.string(),
-  /** Làn = công cụ/app làm bước này (Codex, Tripo, Blender…). */
-  lane: z.string(),
+  /** Agent chịu trách nhiệm bước: Claude, Codex, hoặc Bạn (người làm tay). */
+  agent: z.string(),
+  /** App/công cụ agent điều khiển trong bước (Tripo, Blender…). Rỗng = chỉ agent. */
+  tools: z.array(z.string()),
   /** fixed: làm đúng cách ghi; free: chỉ có mục tiêu, AI tự chọn cách và công cụ. */
   mode: StepMode,
   how: z.string(),
@@ -31,11 +37,12 @@ export const Lab = z.object({
   icon: z.string(),
   /** Mục tiêu chung, tiêu chí đạt. */
   goal: z.string(),
-  /** Ảnh concept / đầu vào mặc định. */
+  /** Ảnh concept có sẵn. Rỗng = chưa có, cây tự tạo concept từ mục tiêu. */
   input: z.string(),
   /** Thư mục chứa kết quả các lượt chạy. */
   dir: z.string(),
-  lanes: z.array(z.string()),
+  /** Danh mục công cụ để gắn vào bước. */
+  tools: z.array(z.string()),
   steps: z.array(LabStep),
   /** Gọi được trong chat bằng /tên-skill. Rỗng = tắt. */
   skill: z.string(),
@@ -61,7 +68,7 @@ export type StepResult = z.infer<typeof StepResult>;
 export const LabRun = z.object({
   id: z.string(),
   labId: z.string(),
-  /** Lá của nhánh đã chạy. */
+  /** Hộp đầu ra (hoặc lá) của nhánh đã chạy. */
   leaf: z.string(),
   agentId: z.string(),
   at: z.string(),
@@ -136,8 +143,18 @@ export const labPromoteRpc = defineRpc({
   input: z.object({ labId: z.string(), leaf: z.string(), name: z.string() }),
   output: z.object({ archId: z.string() }),
 });
+/** Mở thư mục (hoặc thư mục chứa file) trong Explorer. */
+export const labRevealRpc = defineRpc({ name: "kmq.lab.reveal", input: z.object({ path: z.string() }), output: z.object({ ok: z.boolean() }) });
 
-export const DEFAULT_LANES = ["Bạn", "Claude", "Codex", "Tripo", "Blender", "Painter", "Unity", "AI tự chọn"];
+/** Ai thực sự làm bước: agent điều khiển công cụ, hoặc người. */
+export const AGENTS = [
+  { id: "Claude", color: "#F97316", hint: "Claude điều khiển công cụ" },
+  { id: "Codex", color: "#0EA5E9", hint: "Codex điều khiển công cụ" },
+  { id: "Bạn", color: "#F43F5E", hint: "Bạn tự làm tay, agent chờ" },
+] as const;
+export const agentColor = (a: string) => AGENTS.find((x) => x.id === a)?.color ?? "#64748B";
+
+export const DEFAULT_TOOLS = ["Tripo", "Blender", "Substance Painter", "Unity", "Photoshop", "ComfyUI", "ArmorPaint"];
 
 export const LAB_TEMPLATES = [
   { id: "xe02", label: "3 option xe02 (có sẵn kết quả)" },
@@ -160,6 +177,19 @@ export function pathTo(steps: LabStep[], id: string): LabStep[] {
 
 export const childrenOf = (steps: LabStep[], id: string | null) => steps.filter((s) => s.parent === id);
 export const leavesOf = (steps: LabStep[]) => steps.filter((s) => !steps.some((c) => c.parent === s.id));
+/** Hộp đầu ra: mỗi hộp là một kết quả sẽ chạy thử. */
+export const outputsOf = (steps: LabStep[]) => steps.filter((s) => s.kind === "output");
+
+/** id và mọi bước con cháu của nó. */
+export function subtree(steps: LabStep[], id: string): Set<string> {
+  const out = new Set([id]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const x of steps) if (x.parent && out.has(x.parent) && !out.has(x.id)) out.add(x.id), (grew = true);
+  }
+  return out;
+}
 
 /** "Kiến trúc xe pháo" → "kmq-kien-truc-xe-phao" */
 export function skillSlug(name: string): string {
