@@ -18,11 +18,15 @@ import {
   labRunRpc,
   labSaveRpc,
   labScoreRpc,
-  leavesOf,
+  flowTo,
+  inputOf,
+  labAiRpc,
   outputsOf,
-  pathTo,
+  parentsOf,
+  skillRefs,
   type Lab,
   type LabOverview,
+  type LabEdge,
   type LabRun,
   type LabStep,
   type StepHeat,
@@ -48,9 +52,44 @@ const PROVIDERS = ["claude-api/claude-opus", "claude-api/claude-sonnet", "claude
 
 // ---------- store ----------
 
+/** Bước kiểu cũ: có parent (cây), chưa có vị trí. */
+type TreeStep = Omit<LabStep, "x" | "y"> & { parent: string | null; x?: number; y?: number };
+
+const COL = 230;
+const ROW = 100;
+const inputBox = (): LabStep => ({ id: "input", kind: "input", x: 20, y: 20, title: "Đầu vào", agent: "Bạn", tools: [], mode: "fixed", how: "", retries: 0, review: false });
+
+/** Cây (parent) → hộp + dây: thêm hộp Đầu vào nối vào các gốc, xếp cột theo độ sâu, mỗi lá một hàng. */
+function fromTree(tree: TreeStep[]): { steps: LabStep[]; edges: LabEdge[] } {
+  const input = inputBox();
+  const kids = (id: string | null) => tree.filter((s) => s.parent === id);
+  const pos = new Map<string, { x: number; y: number }>();
+  let row = 0;
+  const walk = (s: TreeStep, depth: number): number => {
+    const k = kids(s.id);
+    let y: number;
+    if (k.length) {
+      const ys = k.map((c) => walk(c, depth + 1));
+      y = (ys[0] + ys[ys.length - 1]) / 2;
+    } else y = row++;
+    pos.set(s.id, { x: 20 + (depth + 1) * COL, y: 20 + y * ROW });
+    return y;
+  };
+  const ys = kids(null).map((r) => walk(r, 0));
+  input.y = 20 + (ys.length ? ((ys[0] + ys[ys.length - 1]) / 2) * ROW : 0);
+  const steps: LabStep[] = [input];
+  const edges: LabEdge[] = [];
+  for (const s of tree) {
+    const { parent, ...rest } = s;
+    steps.push({ ...rest, ...pos.get(s.id)! });
+    edges.push({ from: parent ?? input.id, to: s.id });
+  }
+  return { steps, edges };
+}
+
 const AGENT_IDS: string[] = AGENTS.map((a) => a.id);
 
-/** Dữ liệu cũ (làn công cụ, chưa có hộp đầu ra) → mẫu mới: agent + công cụ, đầu ra cuối mỗi nhánh. */
+/** Dữ liệu cũ (làn công cụ, cây parent) → mẫu mới: agent + công cụ, hộp + dây, hộp đầu vào/đầu ra. */
 function migrate(d: StoreFile): boolean {
   let changed = false;
   for (const lab of d.labs as (Lab & { lanes?: string[] })[]) {
@@ -59,7 +98,7 @@ function migrate(d: StoreFile): boolean {
       changed = true;
     }
     delete lab.lanes;
-    for (const s of lab.steps as (LabStep & { lane?: string })[]) {
+    for (const s of lab.steps as unknown as (TreeStep & { lane?: string })[]) {
       if (s.kind) continue;
       const lane = s.lane ?? "";
       s.kind = "step";
@@ -69,12 +108,20 @@ function migrate(d: StoreFile): boolean {
       delete s.lane;
       changed = true;
     }
-    if (lab.steps.length && !outputsOf(lab.steps).length) {
-      for (const leaf of leavesOf(lab.steps)) {
-        const out: LabStep = { id: randomUUID().slice(0, 8), parent: leaf.id, kind: "output", title: `Kết quả: ${leaf.title}`, agent: "Claude", tools: [], mode: "fixed", how: "", retries: 0, review: false };
-        lab.steps.push(out);
-        for (const r of d.runs) if (r.labId === lab.id && r.leaf === leaf.id) r.leaf = out.id;
+    if (!Array.isArray(lab.edges)) {
+      const tree = lab.steps as unknown as TreeStep[];
+      if (tree.length && !outputsOf(lab.steps).length) {
+        for (const leaf of tree.filter((s) => !tree.some((c) => c.parent === s.id))) {
+          const id = randomUUID().slice(0, 8);
+          tree.push({ id, parent: leaf.id, kind: "output", title: `Kết quả: ${leaf.title}`, agent: "Claude", tools: [], mode: "fixed", how: "", retries: 0, review: false });
+          for (const r of d.runs) if (r.labId === lab.id && r.leaf === leaf.id) r.leaf = id;
+        }
       }
+      Object.assign(lab, fromTree(tree));
+      changed = true;
+    }
+    if (!inputOf(lab)) {
+      lab.steps.unshift(inputBox());
       changed = true;
     }
   }
@@ -156,12 +203,12 @@ function update(fn: (d: StoreFile) => void): LabOverview {
 
 const who = (s: LabStep) => `${s.agent}${s.tools.length ? " + " + s.tools.join(", ") : ""}`;
 
-function stepText(s: LabStep, n: number, log: string, reused: boolean): string {
+function stepText(s: LabStep, n: number, log: string, reused: boolean, after: string): string {
   if (s.kind === "output")
-    return `[${n}] ĐẦU RA: ${s.title}   — mã bước: ${s.id}
+    return `[${n}] ĐẦU RA: ${s.title}   — mã bước: ${s.id}${after}
    ${s.how ? `Cần giao: ${s.how}.` : "Gom kết quả cuối của nhánh."} Đặt file vào thư mục kết quả, kèm ảnh so sánh cạnh concept.
    Xong, nối 1 dòng vào ${log}: {"step":"${s.id}","status":"ok|fail","attempts":1,"score":<1-10>,"note":"<đạt/chưa đạt vì sao>","image":"<ảnh so sánh>","at":"<ISO time>"}`;
-  const lines = [`[${n}] (${who(s)}) ${s.title}   — mã bước: ${s.id}`];
+  const lines = [`[${n}] (${who(s)}) ${s.title}   — mã bước: ${s.id}${after}`];
   if (reused) {
     lines.push("   ĐÃ CÓ SẴN từ lượt trước (xem thư mục dùng lại ở trên). Không làm lại, chỉ mở file kết quả để dùng tiếp.");
     return lines.join("\n");
@@ -172,6 +219,8 @@ function stepText(s: LabStep, n: number, log: string, reused: boolean): string {
     lines.push(`   TỰ DO: mục tiêu "${s.how || s.title}". ${s.agent} tự chọn cách và công cụ hợp nhất trong số đang có (MCP, skill, app)${s.tools.length ? `, gợi ý: ${s.tools.join(", ")}` : ""}. Ghi rõ đã chọn gì và vì sao vào note.`);
   else
     lines.push(`   CỐ ĐỊNH: ${s.how || s.title}. ${s.agent === "Codex" ? "Giao cho Codex làm (provider codex trong Paseo hoặc codex CLI), bạn kiểm kết quả. " : ""}${s.tools.length ? `Dùng ${s.tools.join(", ")}; không tự đổi công cụ. ` : ""}Không làm được thì ghi fail và nói lý do.`);
+  const skills = skillRefs(s.how);
+  if (skills.length && s.agent !== "Bạn") lines.push(`   GỌI SKILL: ${skills.map((k) => "/" + k).join(", ")} (dùng Skill tool, làm theo hướng dẫn của skill).`);
   if (s.retries > 0) lines.push(`   Tự kiểm kết quả, chưa ổn thì sửa, tối đa ${s.retries} lần.`);
   if (s.review) lines.push("   Xong bước này thì DỪNG, gửi ảnh + tóm tắt cho người dùng, chờ họ trả lời rồi mới đi tiếp.");
   lines.push(`   Xong bước, nối 1 dòng vào ${log}: {"step":"${s.id}","status":"ok|retry|fail","attempts":<số lần làm>,"score":<1-10 hoặc null>,"note":"<ngắn: làm gì, lỗi gì>","image":"<ảnh kết quả bước hoặc null>","at":"<ISO time>"}`);
@@ -179,11 +228,25 @@ function stepText(s: LabStep, n: number, log: string, reused: boolean): string {
 }
 
 function compile(lab: Lab, leaf: string, run: { id: string; dir: string; input: string; from: string | null; reuseDir: string | null }): string {
-  const path = pathTo(lab.steps, leaf);
-  if (!path.length) throw new Error("Không thấy nhánh.");
+  const path = flowTo(lab, leaf);
+  if (!path.length) throw new Error("Không thấy đầu ra.");
   const log = logOf(run.id);
-  const fromIdx = run.from ? path.findIndex((s) => s.id === run.from) : -1;
-  const steps = path.map((s, i) => stepText(s, i + 1, log, fromIdx > 0 && i < fromIdx)).join("\n\n");
+  const num = new Map(path.map((s, i) => [s.id, i + 1]));
+  // Chạy lại từ một hộp: hộp nào không phụ thuộc vào nó thì dùng lại kết quả cũ.
+  const redo = run.from ? new Set(path.filter((s) => flowTo(lab, s.id).some((x) => x.id === run.from)).map((s) => s.id)) : null;
+  const steps = path
+    .map((s, i) => {
+      const deps = parentsOf(lab, s.id).filter((p) => num.has(p));
+      const prev = path[i - 1]?.id;
+      const after =
+        deps.length > 1
+          ? `\n   CHỜ XONG CẢ: ${deps.map((p) => `[${num.get(p)}]`).join(", ")} (các bước đó độc lập, làm song song được), rồi dùng kết quả của chúng`
+          : deps.length && deps[0] !== prev
+            ? `\n   Làm tiếp từ kết quả bước [${num.get(deps[0])}]`
+            : "";
+      return stepText(s, i + 1, log, !!redo && !redo.has(s.id), after);
+    })
+    .join("\n\n");
   return `Bạn chạy THỬ NGHIỆM một workflow của KMQ: "${lab.icon} ${lab.name}", nhánh "${path[path.length - 1].title}".
 Mục đích là xem workflow này có KHẢ THI không, chứ không phải cố cho qua. Làm trung thực: bước nào không đạt thì ghi đúng fail, nói lý do, đừng tự hạ tiêu chí.
 
@@ -193,7 +256,7 @@ Thư mục kết quả của lượt này: ${run.dir}  (ảnh kết quả từng
 ${run.reuseDir ? `Dùng lại kết quả lượt trước ở: ${run.reuseDir}\n` : ""}
 Trạng thái mỗi bước: ok = đạt ngay, retry = đạt sau khi sửa, fail = không đạt. Điểm 1-10 là độ khớp concept của kết quả bước (null nếu bước không có hình). Có Codex (provider codex trong Paseo hoặc codex CLI) thì nhờ Codex chấm thêm và ghi cả hai điểm vào note, lấy điểm thấp hơn.
 
-Các bước:
+Các bước (theo thứ tự làm được; bước ghi "chờ xong cả" là điểm hợp của các việc song song):
 ${steps}
 
 Nguyên tắc:
@@ -215,7 +278,7 @@ async function run(paseo: PaseoApi, input: { labId: string; leaves: string[]; in
   mkdirSync(runsDir, { recursive: true });
   const made: LabRun[] = [];
   for (const leaf of input.leaves) {
-    const tail = pathTo(lab.steps, leaf).at(-1);
+    const tail = lab.steps.find((s) => s.id === leaf);
     if (!tail) continue;
     const id = randomUUID().slice(0, 8);
     const dir = join(lab.dir || DEFAULT_DIR, id);
@@ -261,16 +324,16 @@ function syncLabSkill(lab: Lab): void {
     return;
   }
   removeSkills(owner, name);
-  const branches = leavesOf(lab.steps)
+  const branches = outputsOf(lab.steps)
     .map((leaf, i) => {
-      const path = pathTo(lab.steps, leaf.id);
+      const path = flowTo(lab, leaf.id);
       return `### Nhánh ${i + 1}: ${leaf.title}\n${path.map((s, k) => `${k + 1}. (${s.kind === "output" ? "đầu ra" : who(s)}${s.mode === "free" ? ", tự do" : ""}) ${s.title}${s.how ? ` — ${s.how}` : ""}${s.retries ? ` [tự sửa ≤${s.retries}]` : ""}${s.review ? " [DỪNG cho người duyệt]" : ""}`).join("\n")}`;
     })
     .join("\n\n");
   writeSkill(
     owner,
     name,
-    `Workflow thử nghiệm KMQ "${lab.name}" (${leavesOf(lab.steps).length} nhánh). Dùng khi người dùng gọi /${name} hoặc muốn làm asset theo workflow "${lab.name}".`,
+    `Workflow thử nghiệm KMQ "${lab.name}" (${outputsOf(lab.steps).length} nhánh). Dùng khi người dùng gọi /${name} hoặc muốn làm asset theo workflow "${lab.name}".`,
     `# ${lab.icon} ${lab.name}
 
 Workflow thử nghiệm từ KMQ (Paseo). Mục tiêu: ${lab.goal || "(chưa ghi)"}
@@ -292,53 +355,146 @@ ${branches}`,
 function promote(labId: string, leaf: string, name: string): string {
   const lab = read().labs.find((l) => l.id === labId);
   if (!lab) throw new Error("Không thấy thử nghiệm.");
-  const path = pathTo(lab.steps, leaf);
-  if (!path.length) throw new Error("Không thấy nhánh.");
+  const path = flowTo(lab, leaf);
+  if (!path.length) throw new Error("Không thấy đầu ra.");
   const nid = () => randomUUID().slice(0, 8);
-  const row = (agent: string) => Math.max(0, AGENT_IDS.indexOf(agent)) * 80 + 20;
-  const nodes: Node[] = [{ id: nid(), type: "input.concept", label: "Concept", x: 20, y: row("Bạn"), config: { note: lab.input } }];
+  const ids = new Map<string, string>();
+  const inp = inputOf(lab);
+  const first: Node = { id: nid(), type: "input.concept", label: "Concept", x: inp?.x ?? 20, y: inp?.y ?? 20, config: { note: lab.input } };
+  const nodes: Node[] = [first];
+  if (inp) ids.set(inp.id, first.id);
   const edges: Architecture["edges"] = [];
-  let x = 20;
-  let prev = nodes[0];
-  const push = (n: Node) => {
+  for (const s of path) {
+    const n: Node =
+      s.kind === "output"
+        ? { id: nid(), type: "output.asset", label: s.title.slice(0, 40), x: s.x, y: s.y, config: { dir: lab.dir } }
+        : { id: nid(), type: "agent.custom", label: s.title.slice(0, 40), x: s.x, y: s.y, config: { note: `${who(s)}. ${s.mode === "free" ? "Tự chọn cách. Mục tiêu: " : ""}${s.how || s.title}${s.retries ? ` (tự sửa tối đa ${s.retries} lần)` : ""}` } };
     nodes.push(n);
-    edges.push({ from: prev.id, to: n.id });
-    prev = n;
+    for (const p of parentsOf(lab, s.id)) {
+      const from = ids.get(p);
+      if (from) edges.push({ from, to: n.id });
+    }
+    let tail = n.id;
+    if (s.kind === "step" && s.review) {
+      const r: Node = { id: nid(), type: "human.review", label: `Duyệt: ${s.title}`.slice(0, 40), x: s.x + 40, y: s.y + 70, config: { what: s.title } };
+      nodes.push(r);
+      edges.push({ from: n.id, to: r.id });
+      tail = r.id;
+    }
+    ids.set(s.id, tail);
+  }
+  return addArchitecture({ name: name.trim() || `${lab.name} · ${path.at(-1)!.title}`, icon: "🏛️", nodes, edges });
+}
+
+// ---------- AI chỉnh đồ thị ----------
+
+const AI_SHAPE = `{"reply":"<1-3 câu tiếng Việt: đã đổi gì>","steps":[{"id":"<giữ id cũ nếu là hộp cũ>","kind":"input|step|output","title":"...","agent":"Claude|Codex|Bạn","tools":["Blender"],"mode":"fixed|free","how":"<cách làm, có thể gọi skill bằng /tên-skill>","retries":0,"review":false}],"edges":[{"from":"<id>","to":"<id>"}]}`;
+
+/** Gọi Claude Code (claude -p) để tạo/sửa đồ thị theo prompt. Vị trí hộp mới do KMQ tự xếp. */
+async function aiEdit(lab: Lab, prompt: string): Promise<{ lab: Lab; reply: string }> {
+  const brief = {
+    goal: lab.goal,
+    concept: lab.input || null,
+    tools: lab.tools,
+    steps: lab.steps.map(({ x, y, ...s }) => s),
+    edges: lab.edges,
   };
-  for (const s of path.filter((p) => p.kind === "step")) {
-    x += 175;
-    push({
-      id: nid(),
-      type: "agent.custom",
-      label: s.title.slice(0, 40),
-      x,
-      y: row(s.agent),
-      config: { note: `${who(s)}. ${s.mode === "free" ? "Tự chọn cách. Mục tiêu: " : ""}${s.how || s.title}${s.retries ? ` (tự sửa tối đa ${s.retries} lần)` : ""}` },
+  const ask = `Bạn chỉnh một đồ thị workflow thử nghiệm làm asset game (KMQ). Đồ thị gồm hộp nối dây:
+- Đúng 1 hộp kind "input" (id giữ nguyên "${inputOf(lab)?.id ?? "input"}"), chỉ có dây đi ra.
+- Hộp "step" là một việc; agent là người chịu trách nhiệm (Claude, Codex, hoặc Bạn = người làm tay); tools là app agent điều khiển (chọn trong: ${lab.tools.join(", ")}, hoặc thêm mới).
+- Hộp "output" chỉ có dây đi vào; MỖI hộp output là một kết quả sẽ chạy thử. Cuối mỗi nhánh phải có output.
+- 1 hộp nối ra 2 hộp = rẽ nhánh (thử 2 cách). 2 hộp nối vào 1 hộp = 2 việc trước làm song song, xong cả hai mới làm hộp sau.
+- Không tạo vòng. Hộp mới đặt id ngắn mới (vd "n1"). Giữ nguyên id của hộp không đổi.
+- mode "free" = agent tự chọn cách, how là mục tiêu; "fixed" = làm đúng how.
+
+Đồ thị hiện tại (JSON):
+${JSON.stringify(brief)}
+
+Yêu cầu của người dùng: ${prompt}
+
+Trả về DUY NHẤT một JSON (không markdown, không giải thích ngoài JSON) dạng:
+${AI_SHAPE}`;
+  const text = await new Promise<string>((resolve, reject) => {
+    const child = spawn("claude", ["-p", "--model", "sonnet", "--output-format", "text"], { shell: true, windowsHide: true });
+    let out = "";
+    let err = "";
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new Error("AI trả lời quá 3 phút, thử lại với yêu cầu ngắn hơn."));
+    }, 180_000);
+    child.stdout.on("data", (b) => (out += b));
+    child.stderr.on("data", (b) => (err += b));
+    child.on("error", (e) => (clearTimeout(timer), reject(new Error(`Không chạy được claude CLI: ${e.message}`))));
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (code === 0) resolve(out);
+      else reject(new Error(`claude CLI lỗi (${code}): ${(err || out).slice(0, 300)}`));
     });
-    if (s.review) {
-      x += 175;
-      push({ id: nid(), type: "human.review", label: `Duyệt: ${s.title}`.slice(0, 40), x, y: row("Bạn"), config: { what: s.title } });
+    child.stdin.end(ask);
+  });
+  const m = text.match(/\{[\s\S]*\}/);
+  if (!m) throw new Error(`AI không trả JSON: ${text.slice(0, 200)}`);
+  let raw: { reply?: string; steps?: Partial<LabStep>[]; edges?: LabEdge[] };
+  try {
+    raw = JSON.parse(m[0]);
+  } catch {
+    throw new Error("AI trả JSON hỏng, thử lại.");
+  }
+  const old = new Map(lab.steps.map((s) => [s.id, s]));
+  const steps: LabStep[] = (raw.steps ?? [])
+    .filter((s) => s && typeof s.id === "string")
+    .map((s) => {
+      const o = old.get(s.id!);
+      const kind = s.kind === "input" || s.kind === "output" ? s.kind : "step";
+      return {
+        id: s.id!,
+        kind,
+        x: o?.x ?? NaN,
+        y: o?.y ?? NaN,
+        title: String(s.title ?? o?.title ?? "Bước"),
+        agent: AGENT_IDS.includes(String(s.agent)) ? String(s.agent) : (o?.agent ?? "Claude"),
+        tools: Array.isArray(s.tools) ? s.tools.map(String) : (o?.tools ?? []),
+        mode: s.mode === "free" ? "free" : "fixed",
+        how: String(s.how ?? o?.how ?? ""),
+        retries: Math.max(0, Math.min(5, Number(s.retries) || 0)),
+        review: !!s.review,
+      };
+    });
+  if (!steps.some((s) => s.kind === "input")) steps.unshift(inputOf(lab) ?? inputBox());
+  const ids = new Set(steps.map((s) => s.id));
+  const edges = (raw.edges ?? []).filter((e) => e && ids.has(e.from) && ids.has(e.to) && e.from !== e.to);
+  // Hộp mới: đặt bên phải hộp cha, xuống dưới nếu trùng chỗ.
+  const placed = () => steps.filter((s) => !Number.isNaN(s.x));
+  for (let pass = 0; pass < steps.length; pass++) {
+    for (const s of steps) {
+      if (!Number.isNaN(s.x)) continue;
+      const ps = edges.filter((e) => e.to === s.id).map((e) => steps.find((x) => x.id === e.from)!).filter((p) => !Number.isNaN(p.x));
+      if (!ps.length && pass < steps.length - 1) continue;
+      let x = ps.length ? Math.max(...ps.map((p) => p.x)) + COL : 20;
+      let y = ps.length ? Math.min(...ps.map((p) => p.y)) : 20;
+      while (placed().some((q) => Math.abs(q.x - x) < 120 && Math.abs(q.y - y) < 80)) y += ROW;
+      s.x = x;
+      s.y = y;
     }
   }
-  x += 175;
-  push({ id: nid(), type: "output.asset", label: (path.at(-1)?.kind === "output" ? path.at(-1)!.title : "Asset hoàn thành").slice(0, 40), x, y: row("Bạn"), config: { dir: lab.dir } });
-  return addArchitecture({ name: name.trim() || `${lab.name} · ${path.at(-1)!.title}`, icon: "🏛️", nodes, edges });
+  const tools = [...new Set([...lab.tools, ...steps.flatMap((s) => s.tools)])];
+  return { lab: { ...lab, steps, edges, tools }, reply: String(raw.reply ?? "Đã cập nhật đồ thị.") };
 }
 
 // ---------- templates ----------
 
 function blank(name: string): Lab {
-  return { id: randomUUID().slice(0, 8), name, icon: "🧪", goal: "", input: "", dir: "", tools: [...DEFAULT_TOOLS], steps: [], skill: "" };
+  return { id: randomUUID().slice(0, 8), name, icon: "🧪", goal: "", input: "", dir: "", tools: [...DEFAULT_TOOLS], ...fromTree([]), skill: "" };
 }
 
 /** Mẫu trống: bước concept (có ảnh thì dùng, chưa có thì vẽ từ ý tưởng) → một hộp đầu ra. */
 function starter(name: string): Lab {
   const lab = blank(name);
   const c = randomUUID().slice(0, 8);
-  lab.steps = [
+  Object.assign(lab, fromTree([
     { id: c, parent: null, kind: "step", title: "Concept", agent: "Codex", tools: [], mode: "free", how: "Có ảnh concept thì dùng; chưa có thì vẽ concept từ mục tiêu", retries: 1, review: true },
     { id: randomUUID().slice(0, 8), parent: c, kind: "output", title: "Kết quả A", agent: "Claude", tools: [], mode: "fixed", how: "", retries: 0, review: false },
-  ];
+  ]));
   return lab;
 }
 
@@ -349,13 +505,13 @@ function xe02(name: string): { lab: Lab; runs: LabRun[]; logs: Record<string, ob
   lab.goal = "Prop midpoly vẽ tay stylized khớp concept (khối, chi tiết, chất sơn mờ), bánh và nòng pháo tách riêng, pivot đúng, chạy được trong Unity.";
   lab.input = "E:/AI_nghiencuu/KMQ_KienTruc/concept/xe02_hop_scifi.png";
   lab.dir = "E:/AI_nghiencuu/KMQ_KienTruc/lab";
-  const S = (id: string, parent: string | null, lane: string, title: string, how: string, retries = 0, review = false): LabStep => ({
+  const S = (id: string, parent: string | null, lane: string, title: string, how: string, retries = 0, review = false): TreeStep => ({
     id, parent, kind: "step", title, how, mode: "fixed", retries, review,
     agent: AGENT_IDS.includes(lane) ? lane : "Claude",
     tools: AGENT_IDS.includes(lane) ? [] : [lane === "Painter" ? "Substance Painter" : lane],
   });
-  const O = (id: string, parent: string, title: string): LabStep => ({ id, parent, kind: "output", title, how: "", agent: "Claude", tools: [], mode: "fixed", retries: 0, review: false });
-  lab.steps = [
+  const O = (id: string, parent: string, title: string): TreeStep => ({ id, parent, kind: "output", title, how: "", agent: "Claude", tools: [], mode: "fixed", retries: 0, review: false });
+  Object.assign(lab, fromTree([
     S("split", null, "Claude", "Tách bộ phận", "Liệt kê bộ phận, đối xứng, bộ phận chuyển động", 0, true),
     S("o1_mesh", "split", "Blender", "Dựng tay bằng script", "Script Blender ghép khối theo concept", 2),
     S("o1_uv", "o1_mesh", "Blender", "UV", "Unwrap trong Blender, lint midpoly_handpaint", 2),
@@ -375,7 +531,7 @@ function xe02(name: string): { lab: Lab; runs: LabRun[]; logs: Record<string, ob
     O("out1", "o1_unity", "Option 1"),
     O("out2", "o2_paint", "Option 2"),
     O("out3", "o3_paint", "Option 3"),
-  ];
+  ]));
   const at = new Date().toISOString();
   const R = (step: string, status: string, attempts: number, score: number | null, note: string, image: string | null = null) => ({ step, status, attempts, score, note, image, at });
   const base = "E:/AI_nghiencuu/KMQ_KienTruc";
@@ -422,7 +578,7 @@ export function contributeLab(server: PluginServerContext): () => void {
     const skill = lab.skill.trim();
     if (skill && skillTaken(`lab:${lab.id}`, skill)) throw new Error(`Đã có skill tên "${skill}". Chọn tên khác.`);
     const ids = new Set(lab.steps.map((s) => s.id));
-    const clean: Lab = { ...lab, name: lab.name.trim(), skill, steps: lab.steps.map((s) => (s.parent && !ids.has(s.parent) ? { ...s, parent: null } : s)) };
+    const clean: Lab = { ...lab, name: lab.name.trim(), skill, edges: lab.edges.filter((e, i, a) => ids.has(e.from) && ids.has(e.to) && a.findIndex((x) => x.from === e.from && x.to === e.to) === i) };
     const ov = update((d) => {
       const i = d.labs.findIndex((x) => x.id === clean.id);
       if (i >= 0) d.labs[i] = clean;
@@ -464,6 +620,7 @@ export function contributeLab(server: PluginServerContext): () => void {
       if (r) Object.assign(r, { score, comment });
     }),
   );
+  server.handle(labAiRpc, ({ lab, prompt }) => aiEdit(lab, prompt));
   server.handle(labPromoteRpc, ({ labId, leaf, name }) => ({ archId: promote(labId, leaf, name) }));
   server.handle(labRevealRpc, ({ path }) => {
     let p = path.trim().replace(/\//g, "\\");

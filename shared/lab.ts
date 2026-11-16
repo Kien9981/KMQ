@@ -3,19 +3,23 @@ import { z } from "zod";
 
 /**
  * Thử nghiệm: tìm workflow trước khi xây kiến trúc.
- * Một thử nghiệm là một CÂY các bước. Đi từ gốc xuống một lá là một workflow; các nhánh dùng chung
- * phần đầu, nên muốn thử cách khác chỉ cần mọc nhánh mới từ bước tốt nhất.
+ * Một thử nghiệm là một ĐỒ THỊ hộp nối dây: hộp Đầu vào (có sẵn) → các hộp việc → hộp Đầu ra.
+ * Một hộp nối sang 2 hộp = rẽ nhánh; 2 hộp nối vào 1 hộp = 2 việc trước chạy song song, xong cả hai mới làm tiếp.
+ * Mỗi hộp Đầu ra là một kết quả sẽ chạy thử: lượt chạy làm mọi hộp dẫn tới nó.
  */
 export const StepMode = z.enum(["fixed", "free"]);
 export type StepMode = z.infer<typeof StepMode>;
 
-/** step = một việc; output = hộp đầu ra gắn cuối nhánh, mỗi hộp là một kết quả cần thử. */
-export const StepKind = z.enum(["step", "output"]);
+/** input = hộp đầu vào (chỉ nốt phải); step = một việc; output = hộp đầu ra (chỉ nốt trái), mỗi hộp một kết quả thử. */
+export const StepKind = z.enum(["input", "step", "output"]);
+export type StepKind = z.infer<typeof StepKind>;
 
 export const LabStep = z.object({
   id: z.string(),
-  parent: z.string().nullable(),
   kind: StepKind,
+  /** Vị trí trên canvas. */
+  x: z.number(),
+  y: z.number(),
   title: z.string(),
   /** Agent chịu trách nhiệm bước: Claude, Codex, hoặc Bạn (người làm tay). */
   agent: z.string(),
@@ -31,6 +35,9 @@ export const LabStep = z.object({
 });
 export type LabStep = z.infer<typeof LabStep>;
 
+export const LabEdge = z.object({ from: z.string(), to: z.string() });
+export type LabEdge = z.infer<typeof LabEdge>;
+
 export const Lab = z.object({
   id: z.string(),
   name: z.string(),
@@ -44,6 +51,8 @@ export const Lab = z.object({
   /** Danh mục công cụ để gắn vào bước. */
   tools: z.array(z.string()),
   steps: z.array(LabStep),
+  /** Dây nối: from (nốt phải) → to (nốt trái). */
+  edges: z.array(LabEdge),
   /** Gọi được trong chat bằng /tên-skill. Rỗng = tắt. */
   skill: z.string(),
 });
@@ -143,6 +152,12 @@ export const labPromoteRpc = defineRpc({
   input: z.object({ labId: z.string(), leaf: z.string(), name: z.string() }),
   output: z.object({ archId: z.string() }),
 });
+/** Nhờ AI tạo hoặc sửa đồ thị theo prompt. Trả về lab mới (chưa lưu) và lời giải thích. */
+export const labAiRpc = defineRpc({
+  name: "kmq.lab.ai",
+  input: z.object({ lab: Lab, prompt: z.string() }),
+  output: z.object({ lab: Lab, reply: z.string() }),
+});
 /** Mở thư mục (hoặc thư mục chứa file) trong Explorer. */
 export const labRevealRpc = defineRpc({ name: "kmq.lab.reveal", input: z.object({ path: z.string() }), output: z.object({ ok: z.boolean() }) });
 
@@ -161,35 +176,42 @@ export const LAB_TEMPLATES = [
   { id: "blank", label: "Trống" },
 ] as const;
 
-/** Đường từ gốc xuống bước id. */
-export function pathTo(steps: LabStep[], id: string): LabStep[] {
-  const byId = new Map(steps.map((s) => [s.id, s]));
-  const out: LabStep[] = [];
-  let cur = byId.get(id);
-  const seen = new Set<string>();
-  while (cur && !seen.has(cur.id)) {
-    seen.add(cur.id);
-    out.unshift(cur);
-    cur = cur.parent ? byId.get(cur.parent) : undefined;
-  }
-  return out;
-}
-
-export const childrenOf = (steps: LabStep[], id: string | null) => steps.filter((s) => s.parent === id);
-export const leavesOf = (steps: LabStep[]) => steps.filter((s) => !steps.some((c) => c.parent === s.id));
+export const inputOf = (lab: Pick<Lab, "steps">) => lab.steps.find((s) => s.kind === "input");
 /** Hộp đầu ra: mỗi hộp là một kết quả sẽ chạy thử. */
 export const outputsOf = (steps: LabStep[]) => steps.filter((s) => s.kind === "output");
+export const parentsOf = (lab: Pick<Lab, "edges">, id: string) => lab.edges.filter((e) => e.to === id).map((e) => e.from);
+export const childrenOf = (lab: Pick<Lab, "edges">, id: string) => lab.edges.filter((e) => e.from === id).map((e) => e.to);
 
-/** id và mọi bước con cháu của nó. */
-export function subtree(steps: LabStep[], id: string): Set<string> {
+/** id và mọi hộp dẫn tới nó (ngược dây). */
+export function upstream(lab: Pick<Lab, "edges">, id: string): Set<string> {
   const out = new Set([id]);
-  let grew = true;
-  while (grew) {
-    grew = false;
-    for (const x of steps) if (x.parent && out.has(x.parent) && !out.has(x.id)) out.add(x.id), (grew = true);
-  }
+  const stack = [id];
+  while (stack.length) for (const p of parentsOf(lab, stack.pop()!)) if (!out.has(p)) out.add(p), stack.push(p);
   return out;
 }
+
+/** Nối a → b có tạo vòng không (b đã dẫn tới a). */
+export const makesCycle = (lab: Pick<Lab, "edges">, a: string, b: string) => a === b || upstream(lab, a).has(b);
+
+/** Các hộp việc cần làm để ra đầu ra id, theo thứ tự làm được (hộp trước làm trước), kể cả hộp đầu ra; bỏ hộp đầu vào. */
+export function flowTo(lab: Pick<Lab, "steps" | "edges">, id: string): LabStep[] {
+  const need = upstream(lab, id);
+  const steps = lab.steps.filter((s) => need.has(s.id));
+  const done = new Set<string>();
+  const out: LabStep[] = [];
+  let left = steps;
+  while (left.length) {
+    const ready = left.filter((s) => parentsOf(lab, s.id).every((p) => done.has(p) || !need.has(p)));
+    if (!ready.length) break; // vòng: bỏ phần còn lại
+    ready.sort((a, b) => a.y - b.y);
+    for (const r of ready) done.add(r.id), out.push(r);
+    left = left.filter((s) => !done.has(s.id));
+  }
+  return out.filter((s) => s.kind !== "input");
+}
+
+/** Skill gọi trong "cách làm" bằng /tên. */
+export const skillRefs = (how: string) => [...new Set([...how.matchAll(/(?:^|\s)\/([a-z0-9][\w:-]*)/gi)].map((m) => m[1]))];
 
 /** "Kiến trúc xe pháo" → "kmq-kien-truc-xe-phao" */
 export function skillSlug(name: string): string {

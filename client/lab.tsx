@@ -1,16 +1,16 @@
-// Thử nghiệm: cây workflow chỉnh tay (kéo thả, thêm/xoá), bản đồ điểm yếu, hộp đầu ra = số kết quả cần thử.
+// Thử nghiệm: canvas hộp + dây kiểu Figma, AI chỉnh bằng prompt, bản đồ điểm yếu, hộp đầu ra = số kết quả cần thử.
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
 import { Modal, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Image, PanResponder, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { Image, Pressable, Text, TextInput, View } from "react-native";
 import {
   AGENTS,
-  agentColor,
-  childrenOf,
+  flowTo,
   LAB_TEMPLATES,
+  labAiRpc,
   labCreateRpc,
   labDeleteRpc,
   labOverviewRpc,
@@ -21,9 +21,8 @@ import {
   labSaveRpc,
   labScoreRpc,
   outputsOf,
-  pathTo,
+  skillRefs,
   skillSlug,
-  subtree,
   type Lab,
   type LabOverview,
   type LabRun,
@@ -31,18 +30,13 @@ import {
   type StepHeat,
   type StepResult,
 } from "../shared/lab";
+import { skillsOverviewRpc } from "../shared/skills";
+import { COLOR, GraphEditor, IN, OUT, TOOL } from "./labgraph";
 import { useStyles, tint, type Styles } from "./styles";
 import { IconButton, ModalActions, Pill, Section, ZoneButton } from "./ui";
 
 type Navigation = PluginScreenProps["navigation"];
 const KEY = ["kmq", "lab"];
-const COLOR = "#A855F7";
-const OUT = "#22C55E";
-const CARD_W = 176;
-const CARD_H = 70;
-const COL = 214;
-const ROW = 92;
-const PAD = 16;
 
 const STATUS = {
   ok: { color: "#10B981", label: "Đạt ngay", mark: "✓" },
@@ -66,21 +60,7 @@ function heatOf(h: StepHeat | undefined): { color: string; text: string; weak: n
   return { color, text: `${parts.join(" ")}${h.score != null ? ` · ${h.score}đ` : ""}`, weak };
 }
 
-const uid = () => Math.random().toString(36).slice(2, 10);
 const fileUri = (p: string) => (p.startsWith("http") ? p : "file:///" + p.replace(/\\/g, "/").replace(/^\/+/, ""));
-const newStep = (parent: string | null, patch: Partial<LabStep> = {}): LabStep => ({
-  id: uid(),
-  parent,
-  kind: "step",
-  title: "Bước mới",
-  agent: "Claude",
-  tools: [],
-  mode: "fixed",
-  how: "",
-  retries: 0,
-  review: false,
-  ...patch,
-});
 
 function Thumb({ path, size = 64 }: { path: string | null; size?: number }) {
   const [bad, setBad] = useState(false);
@@ -118,300 +98,123 @@ function PathField({ label, hint, value, placeholder, onChange, s }: { label: st
   );
 }
 
-// ---------- step card ----------
+// ---------- skill trong "cách làm" ----------
 
-function StepCard({ step, heat, selected, bottleneck, dropTarget, s }: { step: LabStep; heat: StepHeat | undefined; selected: boolean; bottleneck: boolean; dropTarget: boolean; s: Styles }) {
-  const h = heatOf(heat);
-  const out = step.kind === "output";
-  const ac = agentColor(step.agent);
-  const border = dropTarget ? COLOR : selected ? COLOR : out ? OUT : h.color;
+/** Ô cách làm: gõ "/" để chọn skill, agent sẽ gọi skill đó khi làm bước. */
+function HowField({ value, onChange, placeholder, s }: { value: string; onChange(v: string): void; placeholder: string; s: Styles }) {
+  const overview = useRpc(skillsOverviewRpc);
+  const q = useQuery({ queryKey: ["kmq", "skills"], queryFn: () => overview({}), staleTime: 60_000 });
+  const token = value.match(/(?:^|\s)\/([\w:-]*)$/);
+  const names = useMemo(() => [...new Map((q.data?.skills ?? []).map((k) => [k.name, k])).values()], [q.data]);
+  const hits = token ? names.filter((k) => k.name.toLowerCase().includes(token[1].toLowerCase())).slice(0, 8) : [];
+  const refs = skillRefs(value);
   return (
-    <View
-      style={{
-        width: CARD_W,
-        height: CARD_H,
-        borderRadius: out ? 22 : 10,
-        borderWidth: selected || dropTarget ? 2 : 1.5,
-        borderStyle: out && !selected ? "dashed" : "solid",
-        borderColor: border,
-        backgroundColor: dropTarget ? tint(COLOR, 0.3) : selected ? tint(COLOR, 0.16) : tint(out ? OUT : h.color, 0.1),
-        paddingLeft: out ? 14 : 10,
-        paddingRight: 6,
-        paddingVertical: 5,
-        gap: 1,
-      }}
-    >
-      {out ? null : <View style={{ position: "absolute", left: 0, top: 6, bottom: 6, width: 4, borderRadius: 2, backgroundColor: ac }} />}
-      <Text style={{ color: s.c.foreground, fontSize: 12.5, fontWeight: "600" }} numberOfLines={1}>
-        {out ? "🎯 " : ""}
-        {step.title}
-      </Text>
-      {out ? (
-        <Text style={{ color: OUT, fontSize: 10, fontWeight: "700" }} numberOfLines={1}>
-          Đầu ra · 1 kết quả thử
-        </Text>
-      ) : (
-        <View style={[s.row, { gap: 4 }]}>
-          <Text style={{ color: ac, fontSize: 10, fontWeight: "800" }}>{step.agent}</Text>
-          {step.tools.length ? (
-            <Text style={{ color: s.c.foregroundMuted, fontSize: 10, flexShrink: 1 }} numberOfLines={1}>
-              + {step.tools.join(", ")}
-            </Text>
-          ) : null}
-          {step.mode === "free" ? <Text style={{ color: COLOR, fontSize: 10, fontWeight: "700" }}>· tự do</Text> : null}
-          {step.retries ? <Text style={{ color: s.c.foregroundMuted, fontSize: 10 }}>↻{step.retries}</Text> : null}
-          {step.review ? <Text style={{ fontSize: 10 }}>👤</Text> : null}
-        </View>
-      )}
-      <Text style={{ color: h.color, fontSize: 10.5, fontWeight: "700" }} numberOfLines={1}>
-        {bottleneck ? "🔥 Nút thắt · " : ""}
-        {h.text}
-      </Text>
-    </View>
-  );
-}
-
-function Line({ x1, y1, x2, y2, color }: { x1: number; y1: number; x2: number; y2: number; color: string }) {
-  const len = Math.hypot(x2 - x1, y2 - y1);
-  if (len < 1) return null;
-  const angle = Math.atan2(y2 - y1, x2 - x1);
-  return (
-    <View
-      pointerEvents="none"
-      style={{ position: "absolute", left: (x1 + x2) / 2 - len / 2, top: (y1 + y2) / 2 - 1, width: len, height: 2, backgroundColor: color, transform: [{ rotate: `${angle}rad` }] }}
-    />
-  );
-}
-
-/** Dây gấp khúc: ngang → dọc → ngang. */
-function Elbow({ x1, y1, x2, y2, color }: { x1: number; y1: number; x2: number; y2: number; color: string }) {
-  const mx = x1 + (x2 - x1) / 2;
-  return (
-    <>
-      <Line x1={x1} y1={y1} x2={mx} y2={y1} color={color} />
-      <Line x1={mx} y1={y1} x2={mx} y2={y2} color={color} />
-      <Line x1={mx} y1={y2} x2={x2} y2={y2} color={color} />
-    </>
-  );
-}
-
-// ---------- tree editor ----------
-
-interface Placed {
-  step: LabStep;
-  x: number;
-  y: number;
-}
-
-/** Mỗi lá một hàng; bước cha nằm giữa các con, cột theo độ sâu. */
-function layoutTree(steps: LabStep[]): Placed[] {
-  const out: Placed[] = [];
-  let row = 0;
-  const walk = (s: LabStep, depth: number): number => {
-    const kids = childrenOf(steps, s.id);
-    const y = kids.length ? (() => {
-      const ys = kids.map((k) => walk(k, depth + 1));
-      return (ys[0] + ys[ys.length - 1]) / 2;
-    })() : row++;
-    out.push({ step: s, x: PAD + depth * COL, y: PAD + y * ROW });
-    return y;
-  };
-  for (const r of childrenOf(steps, null)) walk(r, 0);
-  return out;
-}
-
-/** Thẻ kéo được: kéo thả lên thẻ khác để chuyển nhánh, bấm để chọn. */
-function DragCard({
-  p,
-  onTap,
-  onDrag,
-  onDrop,
-  children,
-}: {
-  p: Placed;
-  onTap(): void;
-  onDrag(id: string, dx: number, dy: number): void;
-  onDrop(id: string, dx: number, dy: number): void;
-  children: React.ReactNode;
-}) {
-  const live = useRef({ p, onTap, onDrag, onDrop });
-  live.current = { p, onTap, onDrag, onDrop };
-  const pan = useMemo(
-    () =>
-      PanResponder.create({
-        onStartShouldSetPanResponder: () => true,
-        onMoveShouldSetPanResponderCapture: (_e, g) => Math.abs(g.dx) + Math.abs(g.dy) > 5,
-        onPanResponderTerminationRequest: () => false,
-        onPanResponderMove: (_e, g) => {
-          if (Math.abs(g.dx) + Math.abs(g.dy) > 5) live.current.onDrag(live.current.p.step.id, g.dx, g.dy);
-        },
-        onPanResponderRelease: (_e, g) => {
-          if (Math.abs(g.dx) + Math.abs(g.dy) <= 5) live.current.onTap();
-          else live.current.onDrop(live.current.p.step.id, g.dx, g.dy);
-        },
-        onPanResponderTerminate: () => live.current.onDrop(live.current.p.step.id, 0, 0),
-      }),
-    [],
-  );
-  return (
-    <View {...pan.panHandlers} style={{ position: "absolute", left: p.x, top: p.y, cursor: "grab", userSelect: "none" } as object}>
-      {children}
-    </View>
-  );
-}
-
-function TreeEditor({
-  lab,
-  heat,
-  selected,
-  bottleneck,
-  picked,
-  onSelect,
-  onPick,
-  onChange,
-  s,
-}: {
-  lab: Lab;
-  heat: Record<string, StepHeat>;
-  selected: string | null;
-  bottleneck: string | null;
-  picked: Set<string>;
-  onSelect(id: string | null): void;
-  onPick(id: string): void;
-  onChange(l: Lab, now?: boolean): void;
-  s: Styles;
-}) {
-  const placed = layoutTree(lab.steps);
-  const pos = new Map(placed.map((p) => [p.step.id, p]));
-  const [drag, setDrag] = useState<{ id: string; dx: number; dy: number } | null>(null);
-  const w = Math.max(640, ...placed.map((p) => p.x + CARD_W + 70));
-  const h = Math.max(140, ...placed.map((p) => p.y + CARD_H + 44));
-
-  /** Thẻ nằm dưới tâm thẻ đang kéo, nếu thả vào đó được. */
-  const targetOf = (id: string, dx: number, dy: number): string | null => {
-    const me = pos.get(id);
-    if (!me) return null;
-    const cx = me.x + dx + CARD_W / 2;
-    const cy = me.y + dy + CARD_H / 2;
-    const banned = subtree(lab.steps, id);
-    const hit = placed.find((q) => !banned.has(q.step.id) && q.step.kind === "step" && cx >= q.x && cx <= q.x + CARD_W && cy >= q.y && cy <= q.y + CARD_H);
-    return hit?.step.id ?? null;
-  };
-  const target = drag ? targetOf(drag.id, drag.dx, drag.dy) : null;
-
-  const add = (parent: string | null, patch: Partial<LabStep> = {}, after?: string) => {
-    const n = newStep(parent, patch);
-    const steps = [...lab.steps];
-    const i = after ? steps.findIndex((x) => x.id === after) : -1;
-    if (i >= 0) steps.splice(i + 1, 0, n);
-    else steps.push(n);
-    onChange({ ...lab, steps }, true);
-    onSelect(n.id);
-  };
-  /** Chèn bước mới giữa bước này và các con của nó. */
-  const insertAfter = (id: string) => {
-    const n = newStep(id);
-    onChange({ ...lab, steps: [...lab.steps.map((x) => (x.parent === id ? { ...x, parent: n.id } : x)), n] }, true);
-    onSelect(n.id);
-  };
-  const duplicate = (id: string) => {
-    const ids = subtree(lab.steps, id);
-    const map = new Map([...ids].map((x) => [x, uid()]));
-    const copies = lab.steps.filter((x) => ids.has(x.id)).map((x) => ({ ...x, id: map.get(x.id)!, parent: x.id === id ? x.parent : map.get(x.parent!)!, title: x.id === id ? `${x.title} (bản sao)` : x.title }));
-    onChange({ ...lab, steps: [...lab.steps, ...copies] }, true);
-    onSelect(map.get(id)!);
-  };
-  const remove = (id: string) => {
-    const gone = subtree(lab.steps, id);
-    const me = lab.steps.find((x) => x.id === id);
-    onChange({ ...lab, steps: lab.steps.filter((x) => !gone.has(x.id)) }, true);
-    onSelect(me?.parent ?? null);
-  };
-
-  const sel = selected ? pos.get(selected) : undefined;
-  const tools: [string, string, () => void, string?][] = sel
-    ? sel.step.kind === "output"
-      ? [
-          ["Copy", "Nhân bản hộp đầu ra (thêm 1 kết quả thử)", () => duplicate(sel.step.id)],
-          ["Trash2", "Xoá hộp đầu ra", () => remove(sel.step.id), "danger"],
-        ]
-      : [
-          ["ArrowRight", "Chèn bước tiếp theo", () => insertAfter(sel.step.id)],
-          ["GitBranch", "Thêm cách làm khác cho bước này (nhánh song song)", () => add(sel.step.parent, { agent: sel.step.agent }, sel.step.id)],
-          ["Target", "Gắn hộp đầu ra vào sau bước này", () => add(sel.step.id, { kind: "output", title: `Kết quả ${outputsOf(lab.steps).length + 1}` })],
-          ["Copy", "Nhân bản bước này cùng các bước sau nó", () => duplicate(sel.step.id)],
-          ["Trash2", "Xoá bước này và các bước sau nó", () => remove(sel.step.id), "danger"],
-        ]
-    : [];
-
-  return (
-    <ScrollView horizontal style={{ borderRadius: 10, borderWidth: 1, borderColor: s.c.border, backgroundColor: s.c.surface0 }}>
-      <View style={{ width: w, height: h }}>
-        {placed.map((p) => {
-          const parent = p.step.parent ? pos.get(p.step.parent) : undefined;
-          if (!parent) return null;
-          const c = p.step.kind === "output" ? OUT : heatOf(heat[p.step.id]).color;
-          return <Elbow key={`w-${p.step.id}`} x1={parent.x + CARD_W} y1={parent.y + CARD_H / 2} x2={p.x} y2={p.y + CARD_H / 2} color={tint(c, 0.6)} />;
-        })}
-        {placed.map((p) => {
-          const moving = drag?.id === p.step.id;
-          return (
-            <DragCard
-              key={p.step.id}
-              p={moving ? { ...p, x: p.x + drag.dx, y: p.y + drag.dy } : p}
-              onTap={() => onSelect(selected === p.step.id ? null : p.step.id)}
-              onDrag={(id, dx, dy) => setDrag({ id, dx, dy })}
-              onDrop={(id, dx, dy) => {
-                const t = targetOf(id, dx, dy);
-                setDrag(null);
-                if (t) onChange({ ...lab, steps: lab.steps.map((x) => (x.id === id ? { ...x, parent: t } : x)) }, true);
-              }}
-            >
-              <View style={{ opacity: moving ? 0.85 : 1 }}>
-                <StepCard step={p.step} heat={heat[p.step.id]} selected={selected === p.step.id} bottleneck={bottleneck === p.step.id} dropTarget={target === p.step.id} s={s} />
-              </View>
-            </DragCard>
-          );
-        })}
-        {/* Ô chọn chạy thử: chỉ hộp đầu ra. Nhánh chưa có đầu ra thì có nút gắn nhanh. */}
-        {placed.map((p) => {
-          if (p.step.kind === "output") {
-            const on = picked.has(p.step.id);
-            return (
+    <View style={{ gap: 4 }}>
+      <TextInput style={[s.input, { minHeight: 64, textAlignVertical: "top" }]} multiline value={value} onChangeText={onChange} placeholder={placeholder} placeholderTextColor={s.c.foregroundMuted} />
+      {token ? (
+        <View style={{ borderRadius: 8, borderWidth: 1, borderColor: tint("#EC4899", 0.4), backgroundColor: s.c.surface1, padding: 4, gap: 2 }}>
+          {hits.length ? (
+            hits.map((k) => (
               <Pressable
-                key={`pick-${p.step.id}`}
-                accessibilityRole="checkbox"
-                accessibilityState={{ checked: on }}
-                accessibilityLabel={`Chọn đầu ra ${p.step.title} để chạy thử`}
-                onPress={() => onPick(p.step.id)}
-                style={{ position: "absolute", left: p.x + CARD_W + 8, top: p.y + CARD_H / 2 - 12, width: 24, height: 24, borderRadius: 6, borderWidth: 1.5, borderColor: on ? COLOR : s.c.border, backgroundColor: on ? COLOR : "transparent", alignItems: "center", justifyContent: "center" }}
+                key={k.id}
+                accessibilityRole="button"
+                accessibilityLabel={`Gọi skill ${k.name}`}
+                onPress={() => onChange(value.slice(0, value.length - token[1].length) + k.name + " ")}
+                style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6 }}
               >
-                <Text style={{ color: "#fff", fontSize: 13, fontWeight: "800" }}>{on ? "✓" : ""}</Text>
+                <Text style={{ color: "#EC4899", fontSize: 12, fontWeight: "700" }}>
+                  /{k.name} <Text style={[s.muted, { fontWeight: "400" }]} numberOfLines={1}>{k.description.slice(0, 90)}</Text>
+                </Text>
               </Pressable>
-            );
-          }
-          if (childrenOf(lab.steps, p.step.id).length) return null;
-          return (
-            <Pressable
-              key={`addout-${p.step.id}`}
-              accessibilityRole="button"
-              accessibilityLabel={`Gắn hộp đầu ra sau ${p.step.title}`}
-              onPress={() => add(p.step.id, { kind: "output", title: `Kết quả ${outputsOf(lab.steps).length + 1}` })}
-              style={{ position: "absolute", left: p.x + CARD_W + 8, top: p.y + CARD_H / 2 - 12, height: 24, paddingHorizontal: 8, borderRadius: 12, borderWidth: 1, borderStyle: "dashed", borderColor: OUT, justifyContent: "center" }}
-            >
-              <Text style={{ color: OUT, fontSize: 11, fontWeight: "700" }}>+ đầu ra</Text>
-            </Pressable>
-          );
-        })}
-        {sel && !drag ? (
-          <View style={[s.row, { position: "absolute", left: sel.x, top: Math.max(0, sel.y - 34), gap: 0, borderRadius: 8, borderWidth: 1, borderColor: tint(COLOR, 0.5), backgroundColor: s.c.surface1 }]}>
-            {tools.map(([icon, label, fn, tone]) => (
-              <IconButton key={label} icon={icon} label={label} tone={tone ?? COLOR} onPress={fn} s={s} />
-            ))}
+            ))
+          ) : (
+            <Text style={[s.muted, { padding: 6 }]}>{q.isLoading ? "Đang tải skill…" : "Không thấy skill khớp."}</Text>
+          )}
+        </View>
+      ) : null}
+      {refs.length ? (
+        <View style={[s.row, { flexWrap: "wrap", gap: 4 }]}>
+          <Text style={s.muted}>Agent sẽ gọi:</Text>
+          {refs.map((r) => (
+            <Pill key={r} text={`✨ /${r}`} color="#EC4899" s={s} />
+          ))}
+        </View>
+      ) : (
+        <Text style={[s.muted, { fontSize: 11 }]}>Gõ / để chọn skill agent sẽ gọi khi làm bước này.</Text>
+      )}
+    </View>
+  );
+}
+
+// ---------- AI chỉnh đồ thị ----------
+
+function AiBox({ lab, onApply, s }: { lab: Lab; onApply(l: Lab): void; s: Styles }) {
+  const ai = useRpc(labAiRpc);
+  const toast = useToast();
+  const [text, setText] = useState("");
+  const [log, setLog] = useState<{ me: string; ai: string; before: Lab | null }[]>([]);
+  useEffect(() => setLog([]), [lab.id]);
+  const m = useMutation({
+    mutationFn: (prompt: string) => ai({ lab, prompt }),
+    onSuccess: (r, prompt) => {
+      setLog((l) => [...l.slice(-4), { me: prompt, ai: r.reply, before: lab }]);
+      onApply(r.lab);
+    },
+    onError: (e) => toast.error(errText(e)),
+  });
+  const send = () => {
+    const v = text.trim();
+    if (!v || m.isPending) return;
+    setText("");
+    m.mutate(v);
+  };
+  return (
+    <View style={[s.card, { gap: 8, borderWidth: 1, borderColor: tint("#EC4899", 0.35) }]}>
+      <Text style={s.strong}>✨ Nhờ AI tạo / sửa đồ thị</Text>
+      {log.map((x, i) => (
+        <View key={i} style={{ gap: 2 }}>
+          <Text style={[s.text, { fontSize: 12 }]}>
+            <Text style={{ fontWeight: "700" }}>Bạn:</Text> {x.me}
+          </Text>
+          <View style={[s.row, { alignItems: "flex-start" }]}>
+            <Text style={[s.muted, s.grow, { lineHeight: 17 }]}>
+              <Text style={{ color: "#EC4899", fontWeight: "700" }}>AI:</Text> {x.ai}
+            </Text>
+            {i === log.length - 1 && x.before ? (
+              <IconButton
+                icon="Undo2"
+                text="Hoàn tác"
+                label="Trả đồ thị về như trước lần AI sửa này"
+                onPress={() => {
+                  onApply(x.before!);
+                  setLog((l) => l.map((y, k) => (k === i ? { ...y, before: null, ai: y.ai + " (đã hoàn tác)" } : y)));
+                }}
+                s={s}
+              />
+            ) : null}
           </View>
-        ) : null}
+        </View>
+      ))}
+      <View style={[s.row, { alignItems: "flex-end" }]}>
+        <TextInput
+          style={[s.input, { minHeight: 40, textAlignVertical: "top" }]}
+          multiline
+          value={text}
+          onChangeText={setText}
+          onKeyPress={(e) => {
+            const ne = e.nativeEvent as { key: string; shiftKey?: boolean };
+            if (ne.key === "Enter" && !ne.shiftKey) {
+              (e as unknown as { preventDefault?(): void }).preventDefault?.();
+              send();
+            }
+          }}
+          placeholder='vd: "Thêm nhánh thử Tripo multiview song song với nhánh dựng tay, cả hai hợp lại ở bước Bake rồi ra 2 đầu ra"'
+          placeholderTextColor={s.c.foregroundMuted}
+        />
+        <ZoneButton label={m.isPending ? "AI đang làm…" : "Gửi"} icon="Send" color="#EC4899" disabled={!text.trim() || m.isPending} onPress={send} s={s} />
       </View>
-    </ScrollView>
+      <Text style={[s.muted, { fontSize: 11 }]}>AI đọc đồ thị hiện tại, sửa theo yêu cầu (thêm/xoá/nối hộp, đổi agent, công cụ, cách làm). Không ưng thì bấm Hoàn tác.</Text>
+    </View>
   );
 }
 
@@ -452,34 +255,20 @@ function StepInspector({
   const h = heatOf(heat);
   const label = (runId: string) => runs.find((r) => r.id === runId)?.label ?? runId;
   const mine = results.filter((r) => r.step === step.id).slice(-6).reverse();
-  // Đổi thứ tự giữa các nhánh anh em (trên/dưới trong cây).
-  const sibs = lab.steps.filter((x) => x.parent === step.parent);
-  const move = (d: -1 | 1) => {
-    const i = sibs.findIndex((x) => x.id === step.id);
-    const other = sibs[i + d];
-    if (!other) return;
-    const steps = [...lab.steps];
-    const a = steps.findIndex((x) => x.id === step.id);
-    const b = steps.findIndex((x) => x.id === other.id);
-    [steps[a], steps[b]] = [steps[b], steps[a]];
-    onChange({ ...lab, steps }, true);
-  };
   const toggleTool = (t: string) => set({ tools: step.tools.includes(t) ? step.tools.filter((x) => x !== t) : [...step.tools, t] }, true);
   return (
-    <View style={[s.card, { gap: 10, borderWidth: 1, borderColor: tint(out ? OUT : COLOR, 0.45) }]}>
+    <View style={[s.card, { gap: 10, borderWidth: 1, borderColor: tint(out ? OUT : step.kind === "input" ? IN : COLOR, 0.45) }]}>
       <View style={s.row}>
-        <Text style={{ fontSize: 16 }}>{out ? "🎯" : "▭"}</Text>
+        <Text style={{ fontSize: 16 }}>{out ? "🎯" : step.kind === "input" ? "📥" : "▭"}</Text>
         <TextInput style={[s.input, { fontWeight: "600" }]} value={step.title} onChangeText={(title) => set({ title })} />
-        {sibs.length > 1 ? (
-          <>
-            <IconButton icon="ArrowUp" label="Đưa nhánh này lên trên" onPress={() => move(-1)} s={s} />
-            <IconButton icon="ArrowDown" label="Đưa nhánh này xuống dưới" onPress={() => move(1)} s={s} />
-          </>
-        ) : null}
         <IconButton icon="X" label="Đóng" onPress={() => onSelect(null)} s={s} />
       </View>
 
-      {out ? (
+      {step.kind === "input" ? (
+        <Text style={s.muted}>
+          Hộp đầu vào có sẵn: mang mục tiêu/ý tưởng và ảnh concept (nhập ở trên) vào các hộp nối sau nó. Chưa có concept thì nối nó vào một hộp "Concept" để AI vẽ từ ý tưởng.
+        </Text>
+      ) : out ? (
         <View style={{ gap: 4 }}>
           <Text style={s.th}>Cần giao gì · mỗi hộp đầu ra là một kết quả sẽ chạy thử, so với concept</Text>
           <TextInput
@@ -505,7 +294,7 @@ function StepInspector({
             <Text style={s.th}>Dùng công cụ · có thể chọn nhiều, bỏ trống nếu agent tự làm</Text>
             <View style={s.wrap}>
               {lab.tools.map((t) => (
-                <Chip key={t} on={step.tools.includes(t)} color="#64748B" text={t} onPress={() => toggleTool(t)} s={s} />
+                <Chip key={t} on={step.tools.includes(t)} color={TOOL} text={`🛠 ${t}`} onPress={() => toggleTool(t)} s={s} />
               ))}
               <TextInput
                 style={[s.input, { flex: 0, width: 150, paddingVertical: 3 }]}
@@ -528,13 +317,11 @@ function StepInspector({
               <Chip on={step.mode === "fixed"} color={COLOR} text="Cố định: làm đúng như ghi" onPress={() => set({ mode: "fixed" }, true)} s={s} />
               <Chip on={step.mode === "free"} color={COLOR} text="Tự do: agent tự suy luận cách làm" onPress={() => set({ mode: "free" }, true)} s={s} />
             </View>
-            <TextInput
-              style={[s.input, { minHeight: 64, textAlignVertical: "top" }]}
-              multiline
+            <HowField
               value={step.how}
-              onChangeText={(how) => set({ how })}
-              placeholder={step.mode === "free" ? "Mục tiêu của bước, vd: texture sơn mờ giống concept, dùng app nào cũng được" : "Làm thế nào, skill nào, thông số…"}
-              placeholderTextColor={s.c.foregroundMuted}
+              onChange={(how) => set({ how })}
+              placeholder={step.mode === "free" ? "Mục tiêu của bước, vd: texture sơn mờ giống concept, dùng app nào cũng được" : "Làm thế nào, thông số… gõ / để gọi skill"}
+              s={s}
             />
           </View>
           <View style={[s.row, { flexWrap: "wrap" }]}>
@@ -550,7 +337,7 @@ function StepInspector({
         </>
       )}
 
-      <View style={{ gap: 6 }}>
+      {step.kind === "input" ? null : <View style={{ gap: 6 }}>
         <View style={s.row}>
           <Text style={s.th}>Kết quả các lượt chạy</Text>
           <Pill text={h.text} color={h.color} s={s} />
@@ -576,7 +363,7 @@ function StepInspector({
         ) : (
           <Text style={s.muted}>Chưa có lượt nào chạy qua {out ? "đầu ra" : "bước"} này.</Text>
         )}
-      </View>
+      </View>}
     </View>
   );
 }
@@ -593,7 +380,7 @@ function RunRow({ run, lab, results, onOpen, onPromote, s }: { run: LabRun; lab:
     mutationFn: () => scoreRpc({ runId: run.id, score: score.trim() ? Number(score) : null, comment }),
     onSuccess: (d) => qc.setQueryData(KEY, d),
   });
-  const path = pathTo(lab.steps, run.leaf);
+  const path = flowTo(lab, run.leaf);
   const last = new Map<string, StepResult>();
   for (const r of results) last.set(r.step, r);
   const finalImg = [...results].reverse().find((r) => r.image)?.image ?? null;
@@ -683,12 +470,12 @@ function RunBox({
   const [preview, setPreview] = useState<string | null>(null);
   useEffect(() => setInput(lab.input), [lab.id]);
   // Chạy lại từ một bước: lượt mới tiếp nối lượt gần nhất đã đi qua bước đó.
-  const reuse = rerun ? runs.find((r) => pathTo(lab.steps, r.leaf).some((p) => p.id === rerun)) ?? null : null;
+  const reuse = rerun ? runs.find((r) => flowTo(lab, r.leaf).some((p) => p.id === rerun)) ?? null : null;
   const leaves = rerun
     ? picked.length
       ? picked
       : outputsOf(lab.steps)
-          .filter((l) => pathTo(lab.steps, l.id).some((p) => p.id === rerun))
+          .filter((l) => flowTo(lab, l.id).some((p) => p.id === rerun))
           .map((l) => l.id)
     : picked;
   const m = useMutation({
@@ -791,7 +578,7 @@ function PromoteModal({ lab, leaf, onClose, onDone, s }: { lab: Lab; leaf: strin
     <Modal title="Biến nhánh thành kiến trúc" open={leaf != null} onOpenChange={(o) => !o && onClose()}>
       <Modal.Content>
         <Text style={s.text}>
-          Các bước của nhánh "{tail?.title}" thành khối, xếp hàng theo agent (Claude, Codex, Bạn). Sau đó bạn thêm cổng kiểm và ngưỡng ở tab Kiến trúc.
+          Các hộp dẫn tới đầu ra "{tail?.title}" thành khối, giữ nguyên dây nối và vị trí. Sau đó bạn thêm cổng kiểm và ngưỡng ở tab Kiến trúc.
         </Text>
         <TextInput style={s.input} value={name} onChangeText={setName} placeholderTextColor={s.c.foregroundMuted} />
         {m.error ? <Text style={s.error}>{errText(m.error)}</Text> : null}
@@ -870,7 +657,7 @@ export function LabTab({ theme, compact, navigation, onPromoted }: { theme: Plug
         title="Thử nghiệm workflow"
         color={COLOR}
         count={d.labs.length}
-        hint="Tìm cách làm khả thi trước khi xây kiến trúc. Mỗi thử nghiệm là một cây: các nhánh dùng chung phần đầu, muốn thử cách khác thì mọc nhánh mới từ bước tốt nhất. Mỗi bước có một agent chịu trách nhiệm (Claude, Codex, hoặc Bạn tự làm) và các công cụ agent đó điều khiển. Gắn hộp 🎯 Đầu ra vào cuối nhánh: mỗi hộp là một kết quả sẽ chạy thử. Kéo thả một bước lên bước khác để chuyển nó sang đó; bấm một bước để hiện thanh công cụ thêm/nhân bản/xoá. Màu là bản đồ điểm yếu từ các lượt chạy thật: xanh ổn, vàng phải sửa nhiều, đỏ hay hỏng, 🔥 nút thắt."
+        hint="Tìm cách làm khả thi trước khi xây kiến trúc. Đặt hộp tự do trên canvas và nối dây từ nốt phải sang nốt trái. Một hộp nối ra 2 hộp = rẽ nhánh (thử 2 cách); 2 hộp nối vào 1 hộp = 2 việc trước chạy song song, xong cả hai mới làm tiếp. Hộp 📥 Đầu vào có sẵn; mỗi hộp 🎯 Đầu ra là một kết quả sẽ chạy thử. Mỗi hộp việc có một agent chịu trách nhiệm (Claude, Codex, hoặc Bạn tự làm) và các công cụ agent đó điều khiển. Màu là bản đồ điểm yếu từ các lượt chạy thật: xanh ổn, vàng phải sửa nhiều, đỏ hay hỏng, 🔥 nút thắt."
         right={<ZoneButton label="Thử nghiệm mới" icon="Plus" color={COLOR} onPress={() => setAdding(true)} s={s} />}
         s={s}
       >
@@ -934,7 +721,7 @@ export function LabTab({ theme, compact, navigation, onPromoted }: { theme: Plug
             </View>
 
             <View style={[s.row, { flexWrap: "wrap" }]}>
-              <Text style={s.strong}>🌳 Cây thử nghiệm</Text>
+              <Text style={s.strong}>🧩 Đồ thị thử nghiệm</Text>
               <Pill text={`${outputs.length} đầu ra = ${outputs.length} kết quả sẽ thử`} color={OUT} s={s} />
               <View style={s.grow} />
               {AGENTS.map((a) => (
@@ -951,53 +738,24 @@ export function LabTab({ theme, compact, navigation, onPromoted }: { theme: Plug
               <Text style={{ color: "#94A3B8", fontSize: 11 }}>● chưa chạy</Text>
             </View>
 
-            {!draft.steps.length ? (
-              <ZoneButton
-                label="Thêm bước đầu tiên"
-                icon="Plus"
-                color={COLOR}
-                onPress={() => {
-                  const n = newStep(null, { title: "Concept", agent: "Codex", mode: "free", how: "Có ảnh concept thì dùng; chưa có thì vẽ từ mục tiêu" });
-                  change({ ...draft, steps: [n] }, true);
-                  setSelected(n.id);
-                }}
-                s={s}
-              />
-            ) : (
-              <TreeEditor
-                lab={draft}
-                heat={heat}
-                selected={selected}
-                bottleneck={bottleneck}
-                picked={picked}
-                onSelect={setSelected}
-                onChange={change}
-                onPick={(id) => {
-                  const next = new Set(picked);
-                  if (next.has(id)) next.delete(id);
-                  else next.add(id);
-                  setPicked(next);
-                }}
-                s={s}
-              />
-            )}
-            {draft.steps.length ? (
-              <View style={[s.row, { flexWrap: "wrap" }]}>
-                <IconButton
-                  icon="Plus"
-                  text="Nhánh gốc mới"
-                  label="Thêm một nhánh bắt đầu từ đầu"
-                  tone={COLOR}
-                  onPress={() => {
-                    const n = newStep(null);
-                    change({ ...draft, steps: [...draft.steps, n] }, true);
-                    setSelected(n.id);
-                  }}
-                  s={s}
-                />
-                <Text style={s.muted}>Kéo thả một bước lên bước khác để chuyển sang đó · bấm bước để thêm/nhân bản/xoá</Text>
-              </View>
-            ) : null}
+            <GraphEditor
+              lab={draft}
+              heat={heat}
+              heatOf={heatOf}
+              selected={selected}
+              bottleneck={bottleneck}
+              picked={picked}
+              onSelect={setSelected}
+              onChange={change}
+              onPick={(id) => {
+                const next = new Set(picked);
+                if (next.has(id)) next.delete(id);
+                else next.add(id);
+                setPicked(next);
+              }}
+              s={s}
+            />
+            <AiBox lab={draft} onApply={(l) => change(l, true)} s={s} />
 
             {step ? (
               <StepInspector
