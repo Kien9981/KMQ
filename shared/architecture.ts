@@ -25,6 +25,8 @@ export const Architecture = z.object({
   icon: z.string(),
   nodes: z.array(Node),
   edges: z.array(Edge),
+  /** Gọi được trong chat bằng /tên-skill. Rỗng/không có = tắt. */
+  skill: z.string().optional(),
 });
 export type Architecture = z.infer<typeof Architecture>;
 

@@ -27,6 +27,7 @@ import {
   type Trust,
 } from "../../shared/architecture";
 import type { PluginBeforeRequests } from "@getpaseo/plugin/server";
+import { removeSkills, skillTaken, writeSkill } from "../skillExport";
 import { allProjects, kmqHome, normalize, paseoHome, projectForCwd, readJson, setPromptBlock, writeJson } from "../paseo";
 
 type PaseoApi = PluginHandlerContext["paseo"];
@@ -52,7 +53,7 @@ const storePath = join(kmqHome, "architecture.json");
 const runsDir = join(kmqHome, "arch-runs");
 const testLog = join(kmqHome, "arch-tests.jsonl");
 const workDir = join(kmqHome, "arch-work");
-const DEFAULT_PROVIDER = "claude/claude-opus-5-5";
+const DEFAULT_PROVIDER = "claude-api/claude-opus";
 
 // ---------- gate scripts and Blender ----------
 
@@ -455,12 +456,47 @@ function injectArchitecture({ request }: { request: PluginBeforeRequests["agent.
   return { ...request, config };
 }
 
+// ---------- skill ----------
+
+/** Kiến trúc bật "gọi như skill": SKILL.md mang cả quy trình, gọi bằng /tên trong mọi chat. */
+function syncArchSkill(a: Architecture): void {
+  const owner = `arch:${a.id}`;
+  const name = a.skill?.trim() ?? "";
+  if (!name || validate(a).some((i) => i.level === "error")) {
+    removeSkills(owner, "");
+    return;
+  }
+  removeSkills(owner, name);
+  const runId = `skill-${a.id}`;
+  const d = read();
+  if (!d.runs.some((r) => r.id === runId))
+    update((x) => {
+      x.runs.push({ id: runId, archId: a.id, agentId: "", at: new Date().toISOString(), input: "Gọi bằng skill" });
+    });
+  writeSkill(
+    owner,
+    name,
+    `Kiến trúc KMQ "${a.name}": quy trình làm asset 3D có cổng kiểm. Dùng khi người dùng gọi /${name} hoặc nhờ làm asset theo kiến trúc "${a.name}".`,
+    compile(a, "(người dùng đưa trong chat; nếu chưa có thì hỏi đường dẫn concept)", runId),
+  );
+}
+
+/** Thêm một kiến trúc dựng sẵn (từ nhánh thử nghiệm). */
+export function addArchitecture(a: Omit<Architecture, "id">): string {
+  const id = randomUUID().slice(0, 8);
+  update((d) => {
+    d.architectures.push({ ...a, id });
+  });
+  return id;
+}
+
 // ---------- wiring ----------
 
 export function contributeArchitecture(server: PluginServerContext): () => void {
   server.handle(archOverviewRpc, () => overview());
   server.handle(archSaveRpc, ({ arch }) => {
     if (!arch.name.trim()) throw new Error("Đặt tên cho kiến trúc.");
+    if (arch.skill?.trim() && skillTaken(`arch:${arch.id}`, arch.skill.trim())) throw new Error(`Đã có skill tên "${arch.skill}". Chọn tên khác.`);
     const ids = new Set(arch.nodes.map((n) => n.id));
     const clean: Architecture = {
       ...arch,
@@ -468,11 +504,13 @@ export function contributeArchitecture(server: PluginServerContext): () => void 
       icon: arch.icon.trim() || "🏛️",
       edges: arch.edges.filter((e, i, all) => ids.has(e.from) && ids.has(e.to) && e.from !== e.to && all.findIndex((x) => x.from === e.from && x.to === e.to) === i),
     };
-    return update((d) => {
+    const ov = update((d) => {
       const i = d.architectures.findIndex((x) => x.id === clean.id);
       if (i >= 0) d.architectures[i] = clean;
       else d.architectures.push(clean);
     });
+    syncArchSkill(clean);
+    return ov;
   });
   server.handle(archCreateRpc, ({ name, template: t }) => {
     const id = randomUUID().slice(0, 8);
@@ -481,13 +519,14 @@ export function contributeArchitecture(server: PluginServerContext): () => void 
     });
     return { id, overview: ov };
   });
-  server.handle(archDeleteRpc, ({ id }) =>
-    update((d) => {
+  server.handle(archDeleteRpc, ({ id }) => {
+    removeSkills(`arch:${id}`);
+    return update((d) => {
       d.architectures = d.architectures.filter((a) => a.id !== id);
       delete d.humanFixes[id];
       for (const [key, p] of Object.entries(d.projects)) if (p.arch === id) delete d.projects[key];
-    }),
-  );
+    });
+  });
   server.handle(archTestGateRpc, async ({ archId, nodeId, file }) => {
     const a = read().architectures.find((x) => x.id === archId);
     const n = a?.nodes.find((x) => x.id === nodeId);

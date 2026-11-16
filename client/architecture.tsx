@@ -27,6 +27,7 @@ import {
   type Node,
   type Trust,
 } from "../shared/architecture";
+import { skillSlug } from "../shared/lab";
 import { useStyles, ZONE, tint, type Styles } from "./styles";
 import { IconButton, ModalActions, Pill, Section, ZoneButton } from "./ui";
 
@@ -483,7 +484,7 @@ function NewModal({ open, onClose, onCreated, s }: { open: boolean; onClose(): v
 
 // ---------- tab ----------
 
-export function ArchitectureTab({ theme, compact, navigation }: { theme: PluginTheme; compact: boolean; navigation?: Navigation }) {
+export function ArchitectureTab({ theme, compact, navigation, focusId }: { theme: PluginTheme; compact: boolean; navigation?: Navigation; focusId?: string | null }) {
   const s = useStyles(theme, compact);
   const qc = useQueryClient();
   const toast = useToast();
@@ -497,6 +498,9 @@ export function ArchitectureTab({ theme, compact, navigation }: { theme: PluginT
   const [adding, setAdding] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
+  useEffect(() => {
+    if (focusId) setCurrentId(focusId);
+  }, [focusId]);
   const current = d?.architectures.find((a) => a.id === currentId) ?? d?.architectures[0] ?? null;
   // Load the server copy when another architecture is picked; after that the draft leads and saves.
   useEffect(() => {
@@ -590,6 +594,23 @@ export function ArchitectureTab({ theme, compact, navigation }: { theme: PluginT
               <TextInput style={[s.input, { fontWeight: "600" }]} value={draft.name} onChangeText={(name) => change({ ...draft, name })} />
               {save.isPending ? <Text style={s.muted}>Đang lưu…</Text> : null}
               <IconButton icon="Trash2" label="Xoá kiến trúc" tone="danger" onPress={() => setConfirmDelete(true)} s={s} />
+            </View>
+            <View style={[s.row, { flexWrap: "wrap" }]}>
+              <Pressable
+                accessibilityRole="switch"
+                accessibilityState={{ checked: !!draft.skill }}
+                onPress={() => change({ ...draft, skill: draft.skill ? "" : skillSlug(draft.name) }, true)}
+                style={[s.chip, draft.skill ? { backgroundColor: "#EC4899", borderColor: "#EC4899" } : null]}
+              >
+                <Text style={draft.skill ? [s.chipTextOn, { color: "#fff" }] : s.chipText}>✨ Gọi trong chat như skill</Text>
+              </Pressable>
+              {draft.skill ? (
+                <>
+                  <Text style={s.muted}>/</Text>
+                  <TextInput style={[s.input, { maxWidth: 240 }]} value={draft.skill} onChangeText={(v) => change({ ...draft, skill: v.toLowerCase().replace(/[^a-z0-9-]/g, "-") })} />
+                  <Text style={s.muted}>{errors ? "sửa lỗi ✗ thì skill mới được ghi" : "mọi chat Claude/Codex mới đều gọi được"}</Text>
+                </>
+              ) : null}
             </View>
             <Canvas
               arch={draft}

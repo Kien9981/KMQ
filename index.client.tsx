@@ -65,9 +65,9 @@ export default function contribute(client: PluginClientContext) {
     }),
     client.addCommandCenterItem({
       id: "open-kmq-architecture",
-      title: "KMQ: Kiến trúc",
+      title: "KMQ: Xây dựng kiến trúc",
       icon: "Workflow",
-      keywords: ["kiến trúc", "architecture", "pipeline", "quy trình", "kmq"],
+      keywords: ["kiến trúc", "thử nghiệm", "workflow", "architecture", "pipeline", "quy trình", "kmq"],
       context: "global",
       onSelect({ openScreen }) {
         openScreen({ screenId: "main", params: { tab: "architecture", at: String(Date.now()) } });
