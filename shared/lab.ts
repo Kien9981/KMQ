@@ -44,9 +44,15 @@ export const Lab = z.object({
   icon: z.string(),
   /** Mục tiêu chung, tiêu chí đạt. */
   goal: z.string(),
-  /** Ảnh concept có sẵn. Rỗng = chưa có, cây tự tạo concept từ mục tiêu. */
-  input: z.string(),
-  /** Thư mục chứa kết quả các lượt chạy. */
+  /** Cũ: đường dẫn ảnh concept gắn sẵn. Không dùng nữa (thay bằng `concept`), giữ để đọc dữ liệu cũ. */
+  input: z.string().default(""),
+  /** Có ảnh concept gốc: chat chạy thử sẽ hỏi người dùng gửi ảnh ngay trong chat trước khi làm. */
+  concept: z.boolean().default(false),
+  /** Project được gán (đường dẫn gốc). Rỗng = chưa gán, chạy trong thư mục mặc định của KMQ. */
+  project: z.string().default(""),
+  /** "auto": kết quả vào thư mục "output" ở gốc project (tự tạo); "custom": vào `dir`. */
+  dirMode: z.enum(["auto", "custom"]).default("auto"),
+  /** Thư mục kết quả tự chọn (chỉ dùng khi dirMode = "custom"). */
   dir: z.string(),
   /** Danh mục công cụ để gắn vào bước. */
   tools: z.array(z.string()),
@@ -112,6 +118,12 @@ const Overview = z.object({
   /** runId → kết quả từng bước */
   results: z.record(z.string(), z.array(StepResult)),
   providers: z.array(z.string()),
+  /** "Ai làm": Claude, Codex, mọi provider khác đang bật trong Paseo (vd DeepSeek), và Bạn. */
+  agents: z.array(z.object({ id: z.string(), color: z.string(), hint: z.string() })).default([]),
+  /** labId → thư mục kết quả thật sẽ dùng (đã tính chế độ auto/custom). */
+  outDirs: z.record(z.string(), z.string()).default({}),
+  /** Project trong Paseo, để gán thử nghiệm. */
+  projects: z.array(z.object({ name: z.string(), path: z.string() })).default([]),
 });
 export type LabOverview = z.infer<typeof Overview>;
 
@@ -121,6 +133,14 @@ export const labCreateRpc = defineRpc({
   name: "kmq.lab.create",
   input: z.object({ name: z.string(), template: z.string().nullable() }),
   output: z.object({ id: z.string(), overview: Overview }),
+});
+/** Gán các thử nghiệm vào một project (bảng Project): lab trong danh sách gán vào project này, lab khác đang ở project này thì gỡ. */
+/** Gán MỘT thử nghiệm vào project (từ khung Mục tiêu). Lưu thường (labSaveRpc) không đổi project, tránh ghi đè lẫn nhau. */
+export const labMoveRpc = defineRpc({ name: "kmq.lab.move", input: z.object({ labId: z.string(), project: z.string() }), output: Overview });
+export const labSetProjectRpc = defineRpc({
+  name: "kmq.lab.set-project",
+  input: z.object({ projectRoot: z.string(), labIds: z.array(z.string()) }),
+  output: Overview,
 });
 export const labDeleteRpc = defineRpc({ name: "kmq.lab.delete", input: z.object({ id: z.string() }), output: Overview });
 /** Chạy song song mỗi lá một chat. `from` = chạy lại từ bước đó, dùng lại kết quả lượt `reuse`. */
@@ -167,7 +187,15 @@ export const AGENTS = [
   { id: "Codex", color: "#0EA5E9", hint: "Codex điều khiển công cụ" },
   { id: "Bạn", color: "#F43F5E", hint: "Bạn tự làm tay, agent chờ" },
 ] as const;
-export const agentColor = (a: string) => AGENTS.find((x) => x.id === a)?.color ?? "#64748B";
+/** Màu cho agent mới (provider thêm sau): chọn theo tên để mỗi agent luôn cùng một màu. */
+const EXTRA_COLORS = ["#10B981", "#EAB308", "#8B5CF6", "#14B8A6", "#EC4899", "#84CC16"];
+export const agentColor = (a: string) => {
+  const known = AGENTS.find((x) => x.id === a)?.color;
+  if (known) return known;
+  let h = 0;
+  for (const ch of a) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return EXTRA_COLORS[h % EXTRA_COLORS.length];
+};
 
 export const DEFAULT_TOOLS = ["Tripo", "Blender", "Substance Painter", "Unity", "Photoshop", "ComfyUI", "ArmorPaint"];
 

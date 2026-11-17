@@ -55,6 +55,20 @@ export function providerFamily(provider: string): string {
   return id.startsWith("claude") ? "claude" : id.startsWith("codex") ? "codex" : id;
 }
 
+/** Agent khác Claude/Codex đang bật trong Paseo (vd DeepSeek qua OpenCode hoặc provider riêng): nhãn hiển thị. */
+export function extraAgentLabels(): string[] {
+  const providers = paseoConfig().agents?.providers ?? {};
+  const out: string[] = [];
+  for (const [id, p] of Object.entries(providers)) {
+    if (p.enabled === false) continue;
+    const fam = providerFamily(id);
+    if (fam === "claude" || fam === "codex") continue; // thêm tài khoản Claude/Codex = vẫn là Claude/Codex
+    const label = (p.label ?? id).trim();
+    if (label && !out.includes(label)) out.push(label);
+  }
+  return out;
+}
+
 export interface Account {
   /** Paseo provider id: "claude", "claude-tk2", "codex"… */
   id: string;

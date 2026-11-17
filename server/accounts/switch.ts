@@ -5,7 +5,7 @@ import type { PluginBeforeRequests, PluginHookContext, PluginLifecycleEvents } f
 import { join } from "node:path";
 import { accounts, kmqHome, normalize, providerFamily, readJson, writeJson, type Account } from "../paseo";
 import { isShared, mainClaudeDir } from "./homes";
-import { isAuthNotice } from "../../shared/accounts";
+import { isAuthNotice, isLimitNotice } from "../../shared/accounts";
 
 const storePath = join(kmqHome, "accounts.json");
 
@@ -13,7 +13,7 @@ interface Store {
   /** agentId → account id the agent runs on, when KMQ moved it */
   agentAccounts?: Record<string, string>;
   /** agentId → the account whose sign-in failed under it, and when */
-  authErrors?: Record<string, { accountId: string; at: number }>;
+  authErrors?: Record<string, { accountId: string; at: number; reason?: "auth" | "limit" }>;
   /** accountId → when the user chose to leave its alert alone */
   dismissed?: Record<string, number>;
 }
@@ -32,7 +32,7 @@ export function agentAccounts(): Record<string, string> {
   return store().agentAccounts ?? {};
 }
 
-export function authErrors(): Record<string, { accountId: string; at: number }> {
+export function authErrors(): Record<string, { accountId: string; at: number; reason?: "auth" | "limit" }> {
   return store().authErrors ?? {};
 }
 
@@ -46,11 +46,11 @@ function setAgentAccount(agentId: string, accountId: string | null): void {
   });
 }
 
-function setAuthError(agentId: string, accountId: string | null): void {
+function setAuthError(agentId: string, accountId: string | null, reason: "auth" | "limit" = "auth"): void {
   if (!accountId && authErrors()[agentId] === undefined) return;
   patchStore((d) => {
     const map = { ...(d.authErrors ?? {}) };
-    if (accountId) map[agentId] = { accountId, at: Date.now() };
+    if (accountId) map[agentId] = { accountId, at: Date.now(), reason };
     else delete map[agentId];
     d.authErrors = map;
   });
@@ -59,6 +59,23 @@ function setAuthError(agentId: string, accountId: string | null): void {
 /** An account a chat can move to: Claude, and either the main folder or one that shares it. */
 export function canHostMovedChats(a: Account): boolean {
   return a.family === "claude" && (normalize(a.configDir) === normalize(mainClaudeDir) || isShared(a.configDir));
+}
+
+/**
+ * An account that talks to an API key / gateway (ANTHROPIC_BASE_URL, token or key in its settings)
+ * instead of a Claude subscription. It bills per use: never chosen automatically, only when the user
+ * picks it on the in-chat card, and its own env is applied in full when the chat opens on it.
+ */
+const GATEWAY_KEYS = ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"];
+
+function gatewayEnv(a: Account): Record<string, string> {
+  const env = readJson<{ env?: Record<string, unknown> }>(join(a.configDir, "settings.json"), {}).env ?? {};
+  return Object.fromEntries(Object.entries(env).filter(([, v]) => typeof v === "string" && v)) as Record<string, string>;
+}
+
+export function usesApiGateway(a: Account): boolean {
+  const env = gatewayEnv(a);
+  return GATEWAY_KEYS.some((k) => !!env[k]);
 }
 
 /** The account a chat runs on now: KMQ's choice, else the one it was opened with. */
@@ -79,31 +96,18 @@ export function applyAgentAccount({ request }: { request: PluginBeforeRequests["
   } else {
     env.CLAUDE_CONFIG_DIR = a.configDir;
   }
+  if (usesApiGateway(a)) {
+    // A chat moved from a subscription account may still carry that account's sign-in in its env,
+    // which wins over the gateway and gives "401 Invalid bearer token". Use only the gateway's own.
+    for (const k of [...GATEWAY_KEYS, "CLAUDE_CODE_OAUTH_TOKEN"]) delete env[k];
+    Object.assign(env, gatewayEnv(a));
+  }
   return { ...request, env };
 }
 
 // ---- Noticing a limit or a lost sign-in ----
 
-const APOS = "['’]";
-const LIMIT = [
-  new RegExp(`^You${APOS}ve hit your (?:5-hour |session |weekly |Opus |Sonnet |Fable )?limit\\b`, "i"),
-  new RegExp(`^You${APOS}ve reached your (?:Fable|Opus|Sonnet|Haiku)(?: [\\w.]{1,10})? limit\\b`, "i"),
-  new RegExp(`^You${APOS}re out of (?:usage credits|extra usage)\\b`, "i"),
-  /^Claude AI usage limit reached\b/i,
-];
-
-
-function clean(text: string): string {
-  return text.replace(/^\[System Error\]\s*/, "").trim();
-}
-
-/** Only the CLI's own short notice counts, never a chat that merely talks about limits. */
-export function isLimitNotice(text: string): boolean {
-  const t = clean(text);
-  return t.length < 400 && LIMIT.some((re) => re.test(t));
-}
-
-export { isAuthNotice };
+export { isAuthNotice, isLimitNotice };
 
 // ---- Switching ----
 
@@ -162,7 +166,7 @@ async function lastTexts(event: PluginLifecycleEvents["agent.turn_ended"], ctx: 
 export async function onTurnEnded(
   event: PluginLifecycleEvents["agent.turn_ended"],
   ctx: PluginHookContext,
-  enabled: () => boolean,
+  mode: () => { autoSwitch: boolean; askBeforeSwitch: boolean },
   pick: Pick,
 ): Promise<void> {
   const agent = event.agent;
@@ -176,10 +180,17 @@ export async function onTurnEnded(
     setAuthError(agent.id, current);
     return;
   }
-  if (event.outcome.kind !== "failed") setAuthError(agent.id, null);
+  const limited = texts.some(isLimitNotice);
+  if (event.outcome.kind !== "failed" && !limited) setAuthError(agent.id, null);
 
-  if (!enabled() || family !== "claude" || !texts.some(isLimitNotice)) return;
-  exhausted.set(current, Date.now() + 60 * 60_000);
+  const { autoSwitch, askBeforeSwitch } = mode();
+  if (limited && family === "claude") exhausted.set(current, Date.now() + 60 * 60_000);
+  if (limited && family === "claude" && autoSwitch && askBeforeSwitch) {
+    console.log(`[kmq] ${agent.id} hết limit trên ${current}, chờ người dùng chọn tài khoản.`);
+    setAuthError(agent.id, current, "limit");
+    return;
+  }
+  if (!autoSwitch || family !== "claude" || !texts.some(isLimitNotice)) return;
   const times = (recent.get(agent.id) ?? []).filter((t) => Date.now() - t < WINDOW_MS);
   if (times.length >= MAX_SWITCHES) {
     console.log(`[kmq] ${agent.id} đã đổi tài khoản ${times.length} lần trong 10 phút, dừng tự đổi.`);

@@ -5,7 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { z } from "zod";
-import { accountLoginRpc, chatAuthStateRpc, chatSwitchRpc, isAuthNotice } from "../shared/accounts";
+import { accountLoginRpc, chatAuthStateRpc, chatSwitchRpc, isAuthNotice, isLimitNotice } from "../shared/accounts";
 import { useStyles } from "./styles";
 
 const KIND = "kmq-auth";
@@ -22,6 +22,7 @@ function AuthCard({ agentId, item, theme }: PluginTimelineItemProps<z.infer<type
   const key = ["kmq", "chat-auth", agentId];
   const state = useQuery({ queryKey: key, queryFn: () => stateRpc({ agentId }), refetchInterval: 20_000 });
   const [pick, setPick] = useState<string | null>(null);
+  const [paidOk, setPaidOk] = useState(false);
   const onError = (e: unknown) => toast.show(String(e instanceof Error ? e.message : e), { variant: "error" });
   const switching = useMutation({
     mutationFn: (to: string) => switchRpc({ agentId, accountId: to }),
@@ -42,16 +43,22 @@ function AuthCard({ agentId, item, theme }: PluginTimelineItemProps<z.infer<type
   if (!d || !d.failing) {
     return (
       <Text style={[s.muted, { paddingVertical: 4 }]}>
-        {d ? `Lỗi đăng nhập ở lượt này đã xử lý · chat đang dùng ${d.label}. Nhắn tiếp nếu chat chưa chạy lại.` : "Lỗi đăng nhập tài khoản."}
+        {d
+          ? isLimitNotice(item.data.text)
+            ? `Hết limit ở lượt này · chat đang dùng ${d.label}. ${item.data.text.trim()}`
+            : `Lỗi đăng nhập ở lượt này đã xử lý · chat đang dùng ${d.label}. Nhắn tiếp nếu chat chưa chạy lại.`
+          : isLimitNotice(item.data.text) ? "Tài khoản hết limit." : "Lỗi đăng nhập tài khoản."}
       </Text>
     );
   }
-  const chosen = pick && d.targets.some((t) => t.id === pick) ? pick : (d.targets[0]?.id ?? null);
+  // Never preselect a paid account: it must be tapped on purpose.
+  const chosen = pick && d.targets.some((t) => t.id === pick) ? pick : (d.targets.find((t) => !t.paid)?.id ?? null);
+  const chosenPaid = !!d.targets.find((t) => t.id === chosen)?.paid;
   const busy = switching.isPending || signingIn.isPending;
 
   return (
     <View style={[s.card, { gap: 8, borderWidth: 1, borderColor: s.c.statusDanger, marginVertical: 4 }]}>
-      <Text style={s.strong}>⚠ {d.label} mất đăng nhập, chat này dừng lại.</Text>
+      <Text style={s.strong}>⚠ {d.label} {d.reason === "limit" ? "hết limit" : "mất đăng nhập"}, chat này dừng lại.</Text>
       {d.family === "codex" ? (
         <Text style={s.text}>Chat Codex không đổi được tài khoản giữa chừng. Đăng nhập lại rồi nhắn tiếp.</Text>
       ) : d.targets.length ? (
@@ -65,27 +72,40 @@ function AuthCard({ agentId, item, theme }: PluginTimelineItemProps<z.infer<type
                 accessibilityState={{ selected: chosen === t.id }}
                 style={[s.chip, chosen === t.id ? s.chipOn : null]}
                 disabled={busy}
-                onPress={() => setPick(t.id)}
+                onPress={() => {
+                  setPick(t.id);
+                  setPaidOk(false);
+                }}
               >
-                <Text style={chosen === t.id ? s.chipTextOn : s.chipText}>{t.label}</Text>
+                <Text style={chosen === t.id ? s.chipTextOn : s.chipText}>{t.paid ? `${t.label} · tính phí` : t.label}</Text>
               </Pressable>
             ))}
           </View>
         </>
       ) : (
-        <Text style={s.text}>Chưa có tài khoản Claude nào khác đang dùng được. Đăng nhập lại để chạy tiếp.</Text>
+        <Text style={s.text}>{d.reason === "limit" ? "Chưa có tài khoản Claude nào khác còn room. Chờ limit hồi rồi nhắn tiếp." : "Chưa có tài khoản Claude nào khác đang dùng được. Đăng nhập lại để chạy tiếp."}</Text>
       )}
       <View style={s.wrap}>
         {chosen ? (
-          <Pressable accessibilityRole="button" style={s.button} disabled={busy || d.running} onPress={() => switching.mutate(chosen)}>
-            <Text style={s.buttonText}>{switching.isPending ? "Đang đổi…" : "Đổi và chạy tiếp"}</Text>
+          <Pressable
+            accessibilityRole="button"
+            style={[s.button, chosenPaid && !paidOk ? { backgroundColor: s.c.statusDanger } : null]}
+            disabled={busy || d.running}
+            onPress={() => (chosenPaid && !paidOk ? setPaidOk(true) : switching.mutate(chosen))}
+          >
+            <Text style={s.buttonText}>
+              {switching.isPending ? "Đang đổi…" : chosenPaid && !paidOk ? "Dùng tài khoản tính phí?" : chosenPaid ? "Chắc chắn, đổi và chạy tiếp" : "Đổi và chạy tiếp"}
+            </Text>
           </Pressable>
         ) : null}
-        <Pressable accessibilityRole="button" style={s.ghost} disabled={busy} onPress={() => signingIn.mutate(d.accountId)}>
-          <Text style={s.chipText}>Đăng nhập lại {d.label}</Text>
-        </Pressable>
+        {d.reason === "auth" ? (
+          <Pressable accessibilityRole="button" style={s.ghost} disabled={busy} onPress={() => signingIn.mutate(d.accountId)}>
+            <Text style={s.chipText}>Đăng nhập lại {d.label}</Text>
+          </Pressable>
+        ) : null}
       </View>
       <Text style={s.muted} numberOfLines={2}>
+        {chosenPaid ? "Tài khoản API key bị tính tiền theo lượng dùng, và có thể dùng model khác. " : ""}
         {chosen ? "Lịch sử chat giữ nguyên; tin nhắn cuối được gửi lại trên tài khoản mới. " : ""}
         Lỗi gốc: {item.data.text}
       </Text>
@@ -94,7 +114,7 @@ function AuthCard({ agentId, item, theme }: PluginTimelineItemProps<z.infer<type
 }
 
 const replace = (text: string | undefined) =>
-  text && isAuthNotice(text) ? { items: [{ type: "plugin" as const, kind: KIND, version: 1, data: { text: text.trim() } }] } : undefined;
+  text && (isAuthNotice(text) || isLimitNotice(text)) ? { items: [{ type: "plugin" as const, kind: KIND, version: 1, data: { text: text.trim() } }] } : undefined;
 
 /** Puts the card in place of the sign-in error, whichever way the CLI reports it. */
 export function contributeChatCard(client: PluginClientContext) {

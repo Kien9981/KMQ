@@ -45,6 +45,8 @@ export const AccountSettings = z.object({
   redirectNewAgents: z.boolean(),
   /** Move a running Claude chat to another account when the CLI says this one is out. */
   autoSwitch: z.boolean(),
+  /** With autoSwitch: show a card in the chat and wait for the user instead of moving on its own. */
+  askBeforeSwitch: z.boolean(),
 });
 export type AccountSettings = z.infer<typeof AccountSettings>;
 
@@ -150,14 +152,31 @@ export function isAuthNotice(text: string): boolean {
   return t.length < 600 && AUTH.some((re) => re.test(t));
 }
 
+const APOS = "['’]";
+const LIMIT = [
+  new RegExp(`^You${APOS}ve hit your (?:5-hour |session |weekly |Opus |Sonnet |Fable )?limit\\b`, "i"),
+  new RegExp(`^You${APOS}ve reached your (?:Fable|Opus|Sonnet|Haiku)(?: [\\w.]{1,10})? limit\\b`, "i"),
+  new RegExp(`^You${APOS}re out of (?:usage credits|extra usage)\\b`, "i"),
+  /^Claude AI usage limit reached\b/i,
+];
+
+/** The CLI's own short "hit your limit" notice, never a chat that merely talks about limits. */
+export function isLimitNotice(text: string): boolean {
+  const t = text.replace(/^\[System Error\]\s*/, "").trim();
+  return t.length < 400 && LIMIT.some((re) => re.test(t));
+}
+
 export const ChatAuthState = z.object({
   accountId: z.string(),
   label: z.string(),
   family: z.string(),
   /** The chat still sits on a signed-out account or its last turn failed to sign in. */
   failing: z.boolean(),
+  /** Why the chat stopped: lost sign-in, or a usage limit waiting for the user to choose. */
+  reason: z.enum(["auth", "limit"]),
   running: z.boolean(),
-  targets: z.array(z.object({ id: z.string(), label: z.string() })),
+  /** paid: an API key / gateway account, billed per use; listed last and confirmed before moving. */
+  targets: z.array(z.object({ id: z.string(), label: z.string(), paid: z.boolean() })),
 });
 export type ChatAuthState = z.infer<typeof ChatAuthState>;
 

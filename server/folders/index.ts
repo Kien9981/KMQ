@@ -1,8 +1,10 @@
 import type { PluginBeforeRequests, PluginServerContext } from "@getpaseo/plugin/server";
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import {
+  folderPickRpc,
   folderProjectSetRpc,
   folderTagDeleteRpc,
   folderTagSaveRpc,
@@ -155,10 +157,43 @@ function injectFolders({ request }: { request: PluginBeforeRequests["agent.creat
   return { ...request, config };
 }
 
+// ---- Native folder picker ----
+
+function run(cmd: string, args: string[]): Promise<string | null> {
+  return new Promise((res) =>
+    execFile(cmd, args, { windowsHide: true, timeout: 10 * 60_000 }, (err, out) =>
+      res(err ? null : String(out).trim() || null),
+    ),
+  );
+}
+
+async function pickFolder(start?: string): Promise<string | null> {
+  const dir = start && existsSync(start) ? start : undefined;
+  if (process.platform === "win32") {
+    const ps = [
+      "Add-Type -AssemblyName System.Windows.Forms",
+      "$d = New-Object System.Windows.Forms.FolderBrowserDialog",
+      "$d.ShowNewFolderButton = $true",
+      dir ? `$d.SelectedPath = '${dir.replace(/'/g, "''")}'` : "",
+      "$f = New-Object System.Windows.Forms.Form -Property @{TopMost=$true}",
+      "if ($d.ShowDialog($f) -eq 'OK') { [Console]::OutputEncoding=[Text.Encoding]::UTF8; Write-Output $d.SelectedPath }",
+    ].filter(Boolean).join("; ");
+    return run("powershell.exe", ["-NoProfile", "-STA", "-Command", ps]);
+  }
+  if (process.platform === "darwin") {
+    const loc = dir ? ` default location POSIX file "${dir.replace(/"/g, '\\"')}"` : "";
+    return run("osascript", ["-e", `POSIX path of (choose folder${loc})`]);
+  }
+  const z = await run("zenity", ["--file-selection", "--directory", ...(dir ? [`--filename=${dir}/`] : [])]);
+  if (z !== null) return z;
+  return run("kdialog", ["--getexistingdirectory", dir ?? "."]);
+}
+
 // ---- Wiring ----
 
 export function contributeFolders(server: PluginServerContext): () => void {
   server.handle(foldersOverviewRpc, () => overview());
+  server.handle(folderPickRpc, async ({ start }) => ({ path: await pickFolder(start) }));
   server.handle(folderTagSaveRpc, ({ tag }) => {
     const clean = cleanTag(tag);
     return update((d) => {

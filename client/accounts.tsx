@@ -245,6 +245,25 @@ function Toggle({ label, value, onChange, s }: { label: string; value: boolean; 
   );
 }
 
+function Choice<T extends string>({ label, value, options, onChange, s }: { label: string; value: T; options: [T, string][]; onChange(v: T): void; s: Styles }) {
+  return (
+    <View style={s.wrap}>
+      <Text style={[s.text, { flexShrink: 1, minWidth: 200 }]}>{label}</Text>
+      {options.map(([v, text]) => (
+        <Pressable
+          key={v}
+          accessibilityRole="button"
+          accessibilityState={{ selected: value === v }}
+          style={[s.chip, value === v ? { backgroundColor: ZONE.accounts, borderColor: ZONE.accounts } : null]}
+          onPress={() => onChange(v)}
+        >
+          <Text style={value === v ? [s.chipTextOn, { color: "#fff" }] : s.chipText}>{text}</Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
 /** The global Tài khoản tab: which accounts exist, sign-in, adding accounts, and moving chats. */
 export function AccountsTab({ theme, compact }: { theme: PluginTheme; compact: boolean }) {
   const s = useStyles(theme, compact);
@@ -304,7 +323,7 @@ export function AccountsTab({ theme, compact }: { theme: PluginTheme; compact: b
       <Section
         title="Tự chuyển tài khoản"
         color={ZONE.accounts}
-        hint="Chat mới: áp dụng cho chat mới mở và lịch chạy tự động, chat đang có không bị đổi. Chat đang chạy: chỉ khi Claude Code báo hết limit, tối đa 3 lần mỗi 10 phút cho một chat. Mất đăng nhập thì không tự chuyển; ngay trong chat đó hiện thẻ để bạn chọn tài khoản."
+        hint="Chat mới: áp dụng cho chat mới mở và lịch chạy tự động, chat đang có không bị đổi. Chat đang chạy hết limit: Tự chuyển sang tài khoản gói còn room (tối đa 3 lần mỗi 10 phút, không bao giờ tự sang tài khoản API key tính phí); Hỏi trước thì chat dừng và hiện thẻ để bạn chọn, kể cả tài khoản API key (phải bấm xác nhận); Tắt thì chat dừng. Mất đăng nhập thì không tự chuyển; ngay trong chat đó hiện thẻ để bạn chọn tài khoản."
         s={s}
       >
         <Toggle
@@ -313,10 +332,15 @@ export function AccountsTab({ theme, compact }: { theme: PluginTheme; compact: b
           onChange={(v) => setting.mutate({ ...d.settings, redirectNewAgents: v })}
           s={s}
         />
-        <Toggle
-          label="Chat đang chạy hết limit thì chuyển và làm tiếp"
-          value={d.settings.autoSwitch}
-          onChange={(v) => setting.mutate({ ...d.settings, autoSwitch: v })}
+        <Choice
+          label="Chat đang chạy hết limit"
+          value={!d.settings.autoSwitch ? "off" : d.settings.askBeforeSwitch ? "ask" : "auto"}
+          options={[
+            ["auto", "Tự chuyển"],
+            ["ask", "Hỏi trước khi chuyển"],
+            ["off", "Tắt"],
+          ]}
+          onChange={(v) => setting.mutate({ ...d.settings, autoSwitch: v !== "off", askBeforeSwitch: v !== "auto" })}
           s={s}
         />
       </Section>

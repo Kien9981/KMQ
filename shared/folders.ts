@@ -39,3 +39,10 @@ export const folderProjectSetRpc = defineRpc({
   input: z.object({ projectRoot: z.string(), tags: z.array(z.string()) }),
   output: Overview,
 });
+
+/** Open the OS folder picker on the host; path is null when cancelled. */
+export const folderPickRpc = defineRpc({
+  name: "kmq.folders.pick",
+  input: z.object({ start: z.string().optional() }),
+  output: z.object({ path: z.string().nullable() }),
+});

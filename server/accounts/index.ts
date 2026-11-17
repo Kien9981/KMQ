@@ -39,10 +39,11 @@ import {
   forgetAgent,
   moveAgent,
   onTurnEnded,
+  usesApiGateway,
 } from "./switch";
 
 const storePath = join(kmqHome, "accounts.json");
-const DEFAULT_SETTINGS: AccountSettings = { redirectNewAgents: true, autoSwitch: true };
+const DEFAULT_SETTINGS: AccountSettings = { redirectNewAgents: true, autoSwitch: true, askBeforeSwitch: true };
 const USAGE_TTL_MS = 5 * 60_000;
 
 function settings(): AccountSettings {
@@ -251,7 +252,7 @@ function view(a: Account, force = false): AccountView {
   let email: string | null = null;
   let plan: string | null = null;
   if (a.family === "claude") {
-    email = readJson<{ oauthAccount?: { emailAddress?: string } }>(claudeGlobalConfig(a), {}).oauthAccount?.emailAddress ?? null;
+    if (kind === "subscription") email = readJson<{ oauthAccount?: { emailAddress?: string } }>(claudeGlobalConfig(a), {}).oauthAccount?.emailAddress ?? null;
     plan = kind === "api" ? "API / proxy" : (claudeOauth(a)?.subscriptionType ?? null);
   } else {
     plan = codexAuth(a).auth_mode === "chatgpt" ? "ChatGPT" : null;
@@ -350,7 +351,7 @@ function redirectAgent({ request }: { request: PluginBeforeRequests["agent.creat
 /** The usable Claude account with most room that a running chat can move to. */
 function pickTarget(excludeIds: string[]): Account | undefined {
   const views = accounts()
-    .filter((a) => canHostMovedChats(a) && !excludeIds.includes(a.id))
+    .filter((a) => canHostMovedChats(a) && !usesApiGateway(a) && !excludeIds.includes(a.id))
     .map((a) => ({ a, v: view(a) }))
     .filter((x) => x.v.usable);
   return views.sort((x, y) => room(x.v) - room(y.v))[0]?.a;
@@ -410,12 +411,15 @@ async function chatAuthState(paseo: Paseo, agentId: string): Promise<ChatAuthSta
   const err = authErrors()[agentId];
   // Signing in again rewrites the credentials, so an error from before that no longer holds.
   const signedInSince = !!a && !signedOut && credentialsWrittenAt(a) > (err?.at ?? Infinity);
-  const failing = signedOut || (err?.accountId === accountId && !signedInSince);
+  const limitWait = err?.reason === "limit" && err.accountId === accountId;
+  const failing = signedOut || limitWait || (err?.accountId === accountId && !signedInSince);
+  const reason = !signedOut && limitWait ? "limit" : "auth";
   const targets =
     a && failing && canHostMovedChats(a)
-      ? list.filter((t) => t.id !== a.id && canHostMovedChats(t) && view(t).usable).map((t) => ({ id: t.id, label: t.label }))
+      ? list.filter((t) => t.id !== a.id && canHostMovedChats(t) && view(t).usable).map((t) => ({ id: t.id, label: t.label, paid: usesApiGateway(t) }))
+          .sort((x, y) => Number(x.paid) - Number(y.paid))
       : [];
-  return { accountId, label: a?.label ?? accountId, family: a?.family ?? "claude", failing, running: row?.status === "running", targets };
+  return { accountId, label: a?.label ?? accountId, family: a?.family ?? "claude", failing, reason, running: row?.status === "running", targets };
 }
 
 /** The last thing the user asked in this chat, to send again once it sits on a working account. */
@@ -510,7 +514,7 @@ export function contributeAccounts(server: PluginServerContext): () => void {
   const stops = [
     server.before("agent.create", redirectAgent),
     server.before("agent.session_open", applyAgentAccount),
-    server.on("agent.turn_ended", (event, ctx) => onTurnEnded(event, ctx, () => settings().autoSwitch, pickTarget)),
+    server.on("agent.turn_ended", (event, ctx) => onTurnEnded(event, ctx, () => settings(), pickTarget)),
     server.on("agent.archived", ({ agent }) => forgetAgent(agent.id)),
   ];
   return () => {

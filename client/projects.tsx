@@ -3,6 +3,7 @@ import { Icon } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { archCellText, ArchPicker, useArchitecture, useSetProjectArch } from "./architecture";
+import { labCellText, LabPicker, useLab, useSetProjectLabs } from "./lab";
 import { folderCellText, TagChips, useFolders, useSetProjectTags } from "./folders";
 import { orchCellText, StylePicker, useOrchestration, useSetProjectStyle } from "./orchestration";
 import { useStyles, ZONE, tint, type Styles } from "./styles";
@@ -35,6 +36,8 @@ export function ProjectsTab({ theme, compact }: { theme: PluginTheme; compact: b
   const setStyle = useSetProjectStyle();
   const arch = useArchitecture();
   const setArch = useSetProjectArch();
+  const lab = useLab();
+  const setLabs = useSetProjectLabs();
   const [open, setOpen] = useState<string | null>(null);
   // Height of one closed row, measured, so the list shows 10 rows and scrolls past that.
   const [rowH, setRowH] = useState(0);
@@ -55,7 +58,7 @@ export function ProjectsTab({ theme, compact }: { theme: PluginTheme; compact: b
       title="Project"
       color={color}
       count={projects.length}
-      hint="Mỗi project chọn thẻ đính kèm (agent mới thấy các thư mục trong thẻ) và kiến trúc (agent mới đi theo quy trình đó khi làm asset) và vai trò (để trống thì dùng mặc định ở tab Vai trò). Bấm vào project để đổi."
+      hint="Mỗi project chọn thẻ đính kèm (agent mới thấy các thư mục trong thẻ), thử nghiệm (chạy thử trong project, kết quả vào thư mục output) và kiến trúc (agent mới đi theo quy trình đó khi làm asset) và vai trò (để trống thì dùng mặc định ở tab Vai trò). Bấm vào project để đổi."
       right={own ? <Text style={s.muted}>{own} project chỉnh riêng</Text> : null}
       s={s}
     >
@@ -90,7 +93,13 @@ export function ProjectsTab({ theme, compact }: { theme: PluginTheme; compact: b
                   {p.name}
                 </Text>
                 <Cell label="ĐÍNH KÈM" value={folderCellText(p.tags, f.tags)} color={ZONE.folders} own={p.tags.length > 0} s={s} />
-                <Cell label="KIẾN TRÚC" value={archCellText(archId, ar)} color={ZONE.architecture} own={archId !== null} s={s} />
+                <Cell
+                  label="THỬ NGHIỆM & KIẾN TRÚC"
+                  value={[labCellText(p.path, lab.data), archId !== null ? archCellText(archId, ar) : ""].filter(Boolean).join(" · ") || "—"}
+                  color={ZONE.architecture}
+                  own={archId !== null || !!labCellText(p.path, lab.data)}
+                  s={s}
+                />
                 <Cell label="VAI TRÒ" value={orchCellText(pick, o)} color={ZONE.orchestration} own={pick !== "default"} s={s} />
               </Pressable>
               {isOpen ? (
@@ -101,6 +110,12 @@ export function ProjectsTab({ theme, compact }: { theme: PluginTheme; compact: b
                   <View style={{ gap: 6 }}>
                     <Text style={{ color: ZONE.folders, fontSize: 12, fontWeight: "700" }}>Đính kèm</Text>
                     <TagChips tags={f.tags} value={p.tags} onChange={(next) => setTags.mutate({ projectRoot: p.path, tags: next })} s={s} />
+                  </View>
+                  <View style={{ gap: 6 }}>
+                    <Text style={{ color: ZONE.architecture, fontSize: 12, fontWeight: "700" }}>
+                      Thử nghiệm <Text style={[s.muted, { fontWeight: "400" }]}>· chat chạy thử làm trong project này, kết quả vào thư mục output</Text>
+                    </Text>
+                    {lab.data ? <LabPicker d={lab.data} path={p.path} onChange={(ids) => setLabs.mutate({ projectRoot: p.path, labIds: ids })} s={s} /> : <Text style={s.muted}>Đang tải…</Text>}
                   </View>
                   <View style={{ gap: 6 }}>
                     <Text style={{ color: ZONE.architecture, fontSize: 12, fontWeight: "700" }}>Kiến trúc</Text>

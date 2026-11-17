@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 import {
+  folderPickRpc,
   folderProjectSetRpc,
   folderTagDeleteRpc,
   folderTagSaveRpc,
@@ -90,6 +91,8 @@ function TagEditor({
   s: Styles;
 }) {
   const ph = theme.colors.foregroundMuted;
+  const pick = useRpc(folderPickRpc);
+  const toast = useToast();
   const setFolder = (i: number, patch: Partial<Draft["folders"][number]>) =>
     setDraft({ ...draft, folders: draft.folders.map((f, j) => (j === i ? { ...f, ...patch } : f)) });
   const picks = projects.filter((p) => !draft.folders.some((f) => f.path.toLowerCase() === p.path.toLowerCase()));
@@ -134,6 +137,21 @@ function TagEditor({
               autoCorrect={false}
               accessibilityLabel="Đường dẫn thư mục"
             />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Chọn thư mục trên máy"
+              style={s.ghost}
+              onPress={async () => {
+                try {
+                  const r = await pick({ start: f.path.trim() || undefined });
+                  if (r.path) setFolder(i, { path: r.path });
+                } catch (e) {
+                  toast.show(errText(e), { variant: "error" });
+                }
+              }}
+            >
+              <Text style={{ fontSize: 15 }}>📂</Text>
+            </Pressable>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Bỏ thư mục này"
