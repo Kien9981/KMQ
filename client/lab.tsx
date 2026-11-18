@@ -1,7 +1,7 @@
 // Thử nghiệm: canvas hộp + dây kiểu Figma, AI chỉnh bằng prompt, bản đồ điểm yếu, hộp đầu ra = số kết quả cần thử.
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
-import { useRpc } from "@getpaseo/plugin/client";
+import { useAgent, useRpc } from "@getpaseo/plugin/client";
 import { Icon, Modal, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -1108,6 +1108,16 @@ function PromoteModal({ lab, leaf, onClose, onDone, s }: { lab: Lab; leaf: strin
 
 // ---------- bàn làm việc của một tree (dùng ở tab Thử nghiệm và bảng rời cạnh chat) ----------
 
+/** Theo dõi agent của một lượt chạy: báo lên khi nó đang chạy (không vẽ gì). */
+function RunWatch({ agentId, onBusy }: { agentId: string; onBusy(busy: boolean): void }) {
+  const busy = useAgent(agentId, (a) => a.status === "running" || a.status === "initializing");
+  useEffect(() => {
+    onBusy(!!busy);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [busy]);
+  return null;
+}
+
 export function LabWorkbench({
   d,
   current,
@@ -1186,6 +1196,15 @@ export function LabWorkbench({
 
   const heat = d.heat[current.id] || {};
   const runs = useMemo(() => d.runs.filter((r) => r.labId === current.id), [d, current.id]);
+  // Lượt nào còn đang chạy (agent đang làm) → vẽ tiến độ lên đồ thị, hỏi kết quả dày hơn.
+  const [busy, setBusy] = useState<Record<string, boolean>>({});
+  const watched = runs.slice(0, 8);
+  const anyBusy = watched.some((r) => busy[r.id]);
+  useEffect(() => {
+    if (!anyBusy) return;
+    const t = setInterval(() => void qc.invalidateQueries({ queryKey: KEY, exact: true }), 3_000);
+    return () => clearInterval(t);
+  }, [anyBusy, qc]);
   const allResults = useMemo(() => runs.flatMap((r) => d.results[r.id] ?? []), [runs, d]);
   // Nút thắt: bước có tỉ lệ hỏng cao nhất trong những bước đã chạy.
   const bottleneck = useMemo(() => {
@@ -1272,8 +1291,27 @@ export function LabWorkbench({
           <Text style={{ color: "#94A3B8", fontSize: 11 }}>● chưa chạy</Text>
         </View>
 
+        {watched.map((r) => (
+          <RunWatch key={r.id} agentId={r.agentId} onBusy={(b) => setBusy((m) => (!!m[r.id] === b ? m : { ...m, [r.id]: b }))} />
+        ))}
         <GraphEditor
           lab={draft}
+          inspector={
+            step ? (
+              <StepInspector
+                lab={draft}
+                step={step}
+                heat={heat[step.id]}
+                results={allResults}
+                runs={runs}
+                onChange={change}
+                onSelect={setSelected}
+                onRerun={(id) => setRerun(id)}
+                agents={d.agents.length ? d.agents : AGENTS}
+                s={s}
+              />
+            ) : null
+          }
           heat={heat}
           heatOf={heatOf}
           selected={selected}
@@ -1289,25 +1327,10 @@ export function LabWorkbench({
           }}
           s={s}
         />
-        <Text style={[s.muted, { fontSize: 11 }]}>Chuột phải lên một hộp → chèn 🚦 cổng kiểm / ⚖️ chấm điểm / 👤 người duyệt ngay sau nó.</Text>
+        <Text style={[s.muted, { fontSize: 11 }]}>Bấm một hộp để mở bảng thông tin bên phải. Kéo hộp sẽ hút thẳng hàng với hộp khác (vạch hồng); mũi tên nhích hộp. Chuột phải lên một hộp → chèn 🚦 cổng kiểm / ⚖️ chấm điểm / 👤 người duyệt ngay sau nó.</Text>
         <ChangesBox lab={draft} changes={changes} s={s} />
         <AiBox lab={draft} onApply={(l) => change(l, true)} s={s} />
       </View>
-
-      {step ? (
-        <StepInspector
-          lab={draft}
-          step={step}
-          heat={heat[step.id]}
-          results={allResults}
-          runs={runs}
-          onChange={change}
-          onSelect={setSelected}
-          onRerun={(id) => setRerun(id)}
-          agents={d.agents.length ? d.agents : AGENTS}
-          s={s}
-        />
-      ) : null}
 
       <RulesBox lab={draft} onChange={change} s={s} />
 

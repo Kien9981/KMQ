@@ -211,6 +211,36 @@ export const labLinkRpc = defineRpc({
 export const labLinkedRpc = defineRpc({ name: "kmq.lab.linked", input: z.object({ agentId: z.string() }), output: z.object({ labId: z.string().nullable() }) });
 /** Hoàn tác một lần sửa (về đúng bản trước lần sửa đó). */
 export const labRevertRpc = defineRpc({ name: "kmq.lab.revert", input: z.object({ labId: z.string(), rev: z.number() }), output: Overview });
+/** Tiến độ đang làm trên một tree (chat báo hoặc bạn đánh dấu tay): bước đang làm và các bước đã xong.
+ *  Lưu riêng, không tăng phiên bản tree và không vào lịch sử sửa. */
+export const ChatProgress = z.object({
+  active: z.array(z.string()).default([]),
+  passed: z.array(z.string()).default([]),
+  /** Tên hiện trên đồ thị: tên chat, hoặc "Bạn". */
+  label: z.string().default(""),
+  at: z.string().default(""),
+});
+export type ChatProgress = z.infer<typeof ChatProgress>;
+export const LabProgress = z.object({
+  /** Gộp mọi chat: bước đang làm / đã xong. */
+  active: z.array(z.string()).default([]),
+  passed: z.array(z.string()).default([]),
+  /** Ai báo lần cuối: "Bạn" hoặc "chat: …". */
+  by: z.string().default(""),
+  at: z.string().default(""),
+  /** Tiến độ riêng từng chat (agentId → …): nhiều chat chạy các nhánh khác nhau cùng lúc thì mỗi chat một vòng sáng. */
+  chats: z.record(z.string(), ChatProgress).default({}),
+});
+export type LabProgress = z.infer<typeof LabProgress>;
+export const ProgressStatus = z.enum(["doing", "done", "clear", "reset"]);
+const ProgressMap = z.object({ progress: z.record(z.string(), LabProgress) });
+export const labProgressRpc = defineRpc({ name: "kmq.lab.progress", input: z.object({}), output: ProgressMap });
+export const labSetProgressRpc = defineRpc({
+  name: "kmq.lab.progress.set",
+  input: z.object({ labId: z.string(), step: z.string().nullable(), status: ProgressStatus }),
+  output: ProgressMap,
+});
+
 /** Mở thư mục (hoặc thư mục chứa file) trong Explorer. */
 export const labRevealRpc = defineRpc({ name: "kmq.lab.reveal", input: z.object({ path: z.string() }), output: z.object({ ok: z.boolean() }) });
 

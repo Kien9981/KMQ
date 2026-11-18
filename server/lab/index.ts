@@ -27,6 +27,10 @@ import {
   labLinkRpc,
   labLinkedRpc,
   labRevertRpc,
+  labProgressRpc,
+  labSetProgressRpc,
+  type LabProgress,
+  type ChatProgress,
   KINDS,
   flowTo,
   inputOf,
@@ -71,6 +75,86 @@ const storePath = join(kmqHome, "lab.json");
 const runsDir = join(kmqHome, "lab-runs");
 const DEFAULT_DIR = join(kmqHome, "lab-work");
 const histDir = join(kmqHome, "lab-history");
+const progressPath = join(kmqHome, "lab-progress.json");
+
+// ---------- tiến độ đang làm ----------
+
+/** Lưu: labId → { chats: agentId → tiến độ riêng của chat đó }. Mỗi chat một bước đang làm, nên 2 chat chạy 2 nhánh hiện 2 vòng sáng. */
+type ProgressStore = Record<string, { chats: Record<string, ChatProgress> }>;
+const arr = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+
+function readStore(): ProgressStore {
+  const raw = readJson<Record<string, { chats?: Record<string, Partial<ChatProgress>>; active?: unknown; passed?: unknown; by?: unknown; at?: unknown }>>(progressPath, {});
+  const out: ProgressStore = {};
+  for (const [labId, v] of Object.entries(raw && typeof raw === "object" ? raw : {})) {
+    const chats: Record<string, ChatProgress> = {};
+    for (const [k, c] of Object.entries(v?.chats ?? {})) chats[k] = { active: arr(c?.active), passed: arr(c?.passed), label: String(c?.label ?? ""), at: String(c?.at ?? "") };
+    // Dữ liệu cũ (chung cả tree): chuyển thành một mục.
+    if (!v?.chats && (arr(v?.active).length || arr(v?.passed).length)) chats.legacy = { active: arr(v?.active), passed: arr(v?.passed), label: "Chat", at: String(v?.at ?? "") };
+    out[labId] = { chats };
+  }
+  return out;
+}
+
+/** Gộp các chat cho client: active/passed là hợp của mọi chat, kèm chi tiết từng chat. */
+function viewProgress(st: ProgressStore): Record<string, LabProgress> {
+  const out: Record<string, LabProgress> = {};
+  for (const [labId, { chats }] of Object.entries(st)) {
+    const list = Object.values(chats);
+    const last = [...list].sort((a, b) => b.at.localeCompare(a.at))[0];
+    out[labId] = {
+      active: [...new Set(list.flatMap((c) => c.active))],
+      passed: [...new Set(list.flatMap((c) => c.passed))],
+      by: last?.label ?? "",
+      at: last?.at ?? "",
+      chats,
+    };
+  }
+  return out;
+}
+const readProgress = () => viewProgress(readStore());
+
+/** Bỏ tiến độ của một chat khỏi mọi tree (trừ `keep`): khi chat gỡ/đổi tree. */
+function dropChatProgress(agentId: string, keep?: string | null) {
+  const st = readStore();
+  let changed = false;
+  for (const [labId, p] of Object.entries(st)) if (labId !== keep && p.chats[agentId]) (delete p.chats[agentId], (changed = true));
+  if (changed) writeJson(progressPath, st);
+}
+
+/** doing: bước này đang làm (thay bước đang làm cũ của chat này); done: xong bước; clear: bỏ đánh dấu; reset: xoá tiến độ.
+ *  `key` = chat (agentId) hoặc "Bạn". Bạn bỏ đánh dấu / reset thì áp lên mọi chat của tree. */
+function setProgress(lab: Lab, step: string | null, status: "doing" | "done" | "clear" | "reset", key: string, label: string): Record<string, LabProgress> {
+  const st = readStore();
+  const p = (st[lab.id] ??= { chats: {} });
+  let id: string | null = null;
+  if (step) {
+    const s = lab.steps.find((x) => x.id === step) ?? lab.steps.find((x) => x.title.trim().toLowerCase() === step.trim().toLowerCase());
+    if (!s) throw new Error(`Không thấy bước "${step}" trong tree "${lab.name}". Có: ${lab.steps.filter((x) => x.kind !== "input").map((x) => `${x.title} (${x.id})`).join(", ")}.`);
+    id = s.id;
+  }
+  const all = key === "Bạn" && (status === "clear" || status === "reset");
+  const targets = all ? Object.values(p.chats) : [(p.chats[key] ??= { active: [], passed: [], label, at: "" })];
+  for (const c of targets) {
+    if (status === "reset") (c.active = []), (c.passed = []);
+    else if (status === "doing" && id) (c.active = [id]), (c.passed = c.passed.filter((x) => x !== id));
+    else if (status === "done" && id) (c.active = c.active.filter((x) => x !== id)), (c.passed = [...c.passed.filter((x) => x !== id), id]);
+    else if (status === "clear") id ? ((c.active = c.active.filter((x) => x !== id)), (c.passed = c.passed.filter((x) => x !== id))) : (c.active = []);
+    else throw new Error("Cần tên hoặc id bước.");
+    // Chỉ giữ bước còn tồn tại.
+    const ids = new Set(lab.steps.map((x) => x.id));
+    c.active = c.active.filter((x) => ids.has(x));
+    c.passed = c.passed.filter((x) => ids.has(x));
+    c.at = new Date().toISOString();
+  }
+  if (!all) p.chats[key].label = label;
+  // Chat không còn gì thì bỏ hẳn.
+  for (const [k, c] of Object.entries(p.chats)) if (!c.active.length && !c.passed.length) delete p.chats[k];
+  writeJson(progressPath, st);
+  return viewProgress(st);
+}
+/** Tên chat ngắn để hiện trên đồ thị. */
+const chatLabel = (title: string | null | undefined, id: string) => (title?.trim() || `chat ${id.slice(0, 6)}`).slice(0, 28);
 const histOf = (labId: string) => join(histDir, `${labId}.json`);
 const readHist = (labId: string): HistEntry[] => readJson<HistEntry[]>(histOf(labId), []);
 /** Nơi chat chạy thử làm việc: project được gán, chưa gán thì thư mục mặc định của KMQ. */
@@ -780,7 +864,8 @@ const treeTools = [
     execute: ({ labId }, { agent }) => {
       try {
         const d = read();
-        return text(brief(pickLab(d, agent.id, labId)));
+        const lab = pickLab(d, agent.id, labId);
+        return text(JSON.stringify(brief(lab)));
       } catch (e) {
         return fail(e);
       }
@@ -824,13 +909,14 @@ const treeTools = [
           const d = read();
           return text(d.labs.map((l) => `${l.icon} ${l.name} — id ${l.id}`).join("\n") || "Chưa có test tree nào.");
         }
-        let name = "";
+        let linked: Lab | null = null;
         update((d) => {
           const lab = pickLab(d, agent.id, labId);
           (d.links ??= {})[agent.id] = lab.id;
-          name = lab.name;
+          linked = lab;
         });
-        return text(`Đã gắn chat vào test tree "${name}". Mở bảng "Test tree" cạnh chat để xem.`);
+        dropChatProgress(agent.id, linked!.id);
+        return text(`Đã gắn chat vào test tree "${linked!.name}". Mở bảng "Test tree" cạnh chat để xem.`);
       } catch (e) {
         return fail(e);
       }
@@ -841,8 +927,9 @@ const treeTools = [
 /** Mọi chat Claude/Codex có tool đọc/sửa test tree; chưa gắn tree thì tool chỉ báo cách gắn. */
 function injectTreeTools({ request }: { request: PluginBeforeRequests["agent.session_open"] }) {
   if (request.purpose !== "interactive") return;
+  const mine = treeTools;
   const have = new Set(request.tools.map((t) => t.name));
-  const add = treeTools.filter((t) => !have.has(t.name));
+  const add = mine.filter((t) => !have.has(t.name));
   if (!add.length) return;
   return { ...request, tools: [...request.tools, ...add] };
 }
@@ -929,14 +1016,30 @@ export function contributeLab(server: PluginServerContext): () => void {
     }),
   );
   server.handle(labAiRpc, ({ lab, prompt }) => aiEdit(lab, prompt));
+  server.handle(labProgressRpc, () => ({ progress: readProgress() }));
+  server.handle(labSetProgressRpc, ({ labId, step, status }) => {
+    const lab = read().labs.find((l) => l.id === labId);
+    if (!lab) throw new Error("Thử nghiệm này đã bị xoá.");
+    return { progress: setProgress(lab, step, status, "Bạn", "Bạn") };
+  });
   server.handle(labRevsRpc, () => ({ revs: Object.fromEntries(read().labs.map((l) => [l.id, l.rev ?? 0])) }));
   server.handle(labLinkedRpc, ({ agentId }) => ({ labId: labOfAgent(read(), agentId)?.id ?? null }));
-  server.handle(labLinkRpc, ({ agentId, labId }) => {
+  server.handle(labLinkRpc, async ({ agentId, labId }, { paseo }) => {
     update((d) => {
       d.links ??= {};
       if (labId) d.links[agentId] = labId;
       else delete d.links[agentId];
     });
+    dropChatProgress(agentId, labId);
+    // Chat đang rảnh thì mở lại phiên ngay để nhận hướng dẫn tự báo tiến độ (giữ nguyên lịch sử chat).
+    // Đang chạy thì không đụng: lần mở phiên sau sẽ có.
+    try {
+      const ref = paseo.agents.ref(agentId);
+      const snap = (await ref.refresh()) as unknown as { status?: string } | null;
+      if (snap?.status && snap.status !== "running" && snap.status !== "initializing") void ref.reload().catch((e: unknown) => console.error("kmq: reload chat", e));
+    } catch (e) {
+      console.error("kmq: không mở lại được chat sau khi gắn tree", e);
+    }
     return { labId };
   });
   server.handle(labRevertRpc, ({ labId, rev }) => {
@@ -953,6 +1056,7 @@ export function contributeLab(server: PluginServerContext): () => void {
     return ov;
   });
   const stopTools = server.before("agent.session_open", injectTreeTools);
+
   server.handle(labPromoteRpc, ({ labId, leaf, name }) => ({ archId: promote(labId, leaf, name) }));
   server.handle(labRevealRpc, ({ path }) => {
     const win = process.platform === "win32";
@@ -976,5 +1080,7 @@ export function contributeLab(server: PluginServerContext): () => void {
     child.unref();
     return { ok: true };
   });
-  return () => stopTools();
+  return () => {
+    stopTools();
+  };
 }
