@@ -2,9 +2,11 @@ import type { PluginClientContext, PluginSidebarItemProps } from "@getpaseo/plug
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import { View } from "react-native";
 import { contributeChatCard } from "./client/chatcard";
+import { contributeTreeOpeners } from "./client/treepill";
 import { KmqPanel } from "./client/panel";
 import { KmqScreen } from "./client/screen";
 import { useStatus } from "./client/status";
+import { TreePanel } from "./client/treepanel";
 
 function KmqItem({ currentScreen, openScreen, theme }: PluginSidebarItemProps) {
   const status = useStatus();
@@ -24,6 +26,7 @@ function KmqItem({ currentScreen, openScreen, theme }: PluginSidebarItemProps) {
 export default function contribute(client: PluginClientContext) {
   const stops = [
     ...contributeChatCard(client),
+    contributeTreeOpeners(client),
     client.addScreen({ id: "main", title: "KMQ", Component: KmqScreen }),
     client.addSidebarHeaderItem({ id: "main", title: "KMQ", Component: KmqItem }),
     client.addWorkspacePanel({
@@ -32,6 +35,17 @@ export default function contribute(client: PluginClientContext) {
       icon: "Boxes",
       locations: ["explorer", "workspace"],
       Component: KmqPanel,
+    }),
+    client.addAgentPanel({ id: "kmq-tree", title: "Test tree", icon: "Workflow", locations: ["workspace", "explorer"], Component: TreePanel }),
+    client.addCommandCenterItem({
+      id: "open-kmq-tree",
+      title: "KMQ: Test tree cạnh chat này",
+      icon: "Workflow",
+      keywords: ["test tree", "thử nghiệm", "workflow", "quy trình", "kmq"],
+      context: "agent",
+      onSelect({ openPanel }) {
+        openPanel("kmq-tree");
+      },
     }),
     client.addCommandCenterItem({
       id: "open-kmq-mcp",

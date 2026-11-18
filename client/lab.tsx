@@ -23,6 +23,11 @@ import {
   labSetProjectRpc,
   labMoveRpc,
   labScoreRpc,
+  labRevsRpc,
+  labRevertRpc,
+  isCheck,
+  KINDS,
+  maturity,
   outputsOf,
   skillRefs,
   skillSlug,
@@ -34,7 +39,7 @@ import {
   type StepResult,
 } from "../shared/lab";
 import { skillsOverviewRpc } from "../shared/skills";
-import { COLOR, GraphEditor, IN, OUT, TOOL } from "./labgraph";
+import { COLOR, GraphEditor, IN, OUT, TOOL, uid } from "./labgraph";
 import { useStyles, tint, type Styles } from "./styles";
 import { IconButton, ModalActions, Pill, Section, ZoneButton } from "./ui";
 
@@ -76,7 +81,142 @@ function Thumb({ path, size = 64 }: { path: string | null; size?: number }) {
 
 export function useLab() {
   const overview = useRpc(labOverviewRpc);
-  return useQuery({ queryKey: KEY, queryFn: () => overview({}), refetchInterval: 15_000 });
+  const revsRpc = useRpc(labRevsRpc);
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: KEY, queryFn: () => overview({}), refetchInterval: 15_000 });
+  // Hỏi phiên bản mỗi 2 giây (rẻ): chat vừa sửa tree thì tải lại ngay để bảng thấy realtime.
+  const revs = useQuery({ queryKey: [...KEY, "revs"], queryFn: () => revsRpc({}), refetchInterval: 2_000 });
+  useEffect(() => {
+    const r = revs.data?.revs;
+    const labs = q.data?.labs;
+    if (!r || !labs || q.isFetching) return;
+    if (labs.length !== Object.keys(r).length || labs.some((l) => (r[l.id] ?? -1) !== l.rev)) void qc.invalidateQueries({ queryKey: KEY, exact: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [revs.data]);
+  return q;
+}
+
+const STALE_PREFIX = "Test tree vừa được chat sửa";
+
+/**
+ * Bản nháp của một tree: sửa trên bảng lưu trễ, lưu tuần tự (không chồng lần lưu), có hoàn tác.
+ * Chat sửa tree (phiên bản server mới hơn) mà bảng không có thay đổi chờ lưu → nhận bản mới ngay.
+ */
+export function useLabDraft(current: Lab | null) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const saveRpc = useRpc(labSaveRpc);
+  const [draft, setDraft] = useState<Lab | null>(null);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const inflight = useRef(false);
+  const dirty = useRef(false);
+  const [saving, setSaving] = useState(false);
+  /** Lịch sử hoàn tác của tree đang mở (tối đa 100 bước). */
+  const hist = useRef<{ undo: Lab[]; redo: Lab[]; at: number }>({ undo: [], redo: [], at: 0 });
+  const [remoteAt, setRemoteAt] = useState<number>(0);
+
+  useEffect(() => {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+    dirty.current = false;
+    setDraft(current ? structuredClone(current) : null);
+    hist.current = { undo: [], redo: [], at: 0 };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [current?.id]);
+
+  // Project có thể được gán ở bảng Project; phiên bản mới từ chat: nhận về khi bảng không có gì chờ lưu.
+  useEffect(() => {
+    if (!current) return;
+    const dr = draftRef.current;
+    if (!dr || dr.id !== current.id) return;
+    if (current.rev > dr.rev && !timer.current && !inflight.current) {
+      hist.current.undo = [...hist.current.undo.slice(-99), dr];
+      hist.current.redo = [];
+      const next = structuredClone(current);
+      draftRef.current = next;
+      setDraft(next);
+      setRemoteAt(Date.now());
+    } else if (dr.project !== current.project) setDraft({ ...dr, project: current.project });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [current?.id, current?.rev, current?.project]);
+
+  const flush = () => {
+    timer.current = null;
+    const l = draftRef.current;
+    if (!l) return;
+    if (inflight.current) {
+      dirty.current = true;
+      return;
+    }
+    inflight.current = true;
+    setSaving(true);
+    saveRpc({ lab: l })
+      .then((r) => {
+        qc.setQueryData(KEY, r);
+        const srv = r.labs.find((x) => x.id === l.id);
+        if (srv && draftRef.current?.id === srv.id) {
+          const next = { ...draftRef.current, rev: srv.rev };
+          draftRef.current = next;
+          setDraft(next);
+        }
+      })
+      .catch((e) => {
+        const m = errText(e);
+        dirty.current = false;
+        if (m.startsWith(STALE_PREFIX)) {
+          toast.show(m, { variant: "info" });
+          void qc.invalidateQueries({ queryKey: KEY, exact: true });
+        } else toast.error(m);
+      })
+      .finally(() => {
+        inflight.current = false;
+        setSaving(false);
+        if (dirty.current) {
+          dirty.current = false;
+          flush();
+        }
+      });
+  };
+  const persist = (l: Lab, now: boolean) => {
+    draftRef.current = l;
+    setDraft(l);
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(flush, now ? 0 : 700);
+  };
+  const change = (l: Lab, now = false) => {
+    const prev = draftRef.current;
+    const h = hist.current;
+    // Gõ chữ liên tục (now=false, cách nhau < 1s) gộp thành một bước hoàn tác.
+    const typing = !now && Date.now() - h.at < 1000;
+    if (prev && prev.id === l.id && !typing) {
+      h.undo = [...h.undo.slice(-99), prev];
+      h.redo = [];
+    }
+    h.at = now ? 0 : Date.now();
+    persist(l, now);
+  };
+  const undo = (back: boolean): Lab | null => {
+    const h = hist.current;
+    const cur = draftRef.current;
+    const from = back ? h.undo : h.redo;
+    const to = back ? h.redo : h.undo;
+    const l = from.pop();
+    if (!l || !cur) return null;
+    to.push(cur);
+    h.at = 0;
+    // project không nằm trong hoàn tác (đổi riêng qua gán project); phiên bản giữ bản mới nhất để lưu được.
+    const next = { ...l, project: cur.project, rev: cur.rev };
+    persist(next, true);
+    return next;
+  };
+  /** Huỷ lần lưu đang chờ (trước khi xoá tree). */
+  const cancel = () => {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+  };
+  return { draft, setDraft, change, undo, cancel, saving, remoteAt };
 }
 
 /** Bảng Project: gán thử nghiệm vào một project. */
@@ -371,10 +511,13 @@ function StepInspector({
   const label = (runId: string) => runs.find((r) => r.id === runId)?.label ?? runId;
   const mine = results.filter((r) => r.step === step.id).slice(-6).reverse();
   const toggleTool = (t: string) => set({ tools: step.tools.includes(t) ? step.tools.filter((x) => x !== t) : [...step.tools, t] }, true);
+  const check = isCheck(step.kind);
+  const K = KINDS[step.kind];
+  const makers = lab.edges.filter((e) => e.to === step.id).map((e) => lab.steps.find((x) => x.id === e.from)).filter((x): x is LabStep => !!x && x.kind !== "input");
   return (
-    <View style={[s.card, { gap: 10, borderWidth: 1, borderColor: tint(out ? OUT : step.kind === "input" ? IN : COLOR, 0.45) }]}>
+    <View style={[s.card, { gap: 10, borderWidth: 1, borderColor: tint(out ? OUT : step.kind === "input" ? IN : check ? K.color : COLOR, 0.45) }]}>
       <View style={s.row}>
-        <Text style={{ fontSize: 16 }}>{out ? "🎯" : step.kind === "input" ? "📥" : "▭"}</Text>
+        <Text style={{ fontSize: 16 }}>{step.kind === "step" ? "▭" : K.icon}</Text>
         <TextInput style={[s.input, { fontWeight: "600" }]} value={step.title} onChangeText={(title) => set({ title })} />
         <IconButton icon="X" label="Đóng" onPress={() => onSelect(null)} s={s} />
       </View>
@@ -398,17 +541,30 @@ function StepInspector({
       ) : (
         <>
           <View style={{ gap: 4 }}>
-            <Text style={s.th}>Ai làm · agent chịu trách nhiệm bước, điều khiển công cụ bên dưới</Text>
+            <Text style={s.th}>Loại hộp · {K.hint}</Text>
+            <Segmented
+              value={step.kind}
+              color={K.color}
+              options={(["step", "gate", "judge", "review"] as const).map((k) => ({ v: k, text: `${k === "step" ? "▭" : KINDS[k].icon} ${KINDS[k].label}` }))}
+              onChange={(kind) => set({ kind, retries: kind !== "step" && kind !== "review" && !step.retries ? 2 : step.retries, agent: kind === "review" ? "Bạn" : step.agent === "Bạn" ? "Claude" : step.agent }, true)}
+              s={s}
+            />
+          </View>
+          {step.kind === "review" ? null : <View style={{ gap: 4 }}>
+            <Text style={s.th}>{step.kind === "judge" ? "Ai chấm · nên KHÁC agent làm bước trước, tự chấm bài mình hay chấm cao" : step.kind === "gate" ? "Ai chạy kiểm" : "Ai làm · agent chịu trách nhiệm bước, điều khiển công cụ bên dưới"}</Text>
             <View style={s.wrap}>
               {agents.map((a) => (
                 <Chip key={a.id} on={step.agent === a.id} color={a.color} text={a.id === "Bạn" ? "Bạn tự làm" : a.id} onPress={() => set({ agent: a.id }, true)} s={s} />
               ))}
               {!agents.some((a) => a.id === step.agent) ? <Chip on color={agentColor(step.agent)} text={`${step.agent} (đã tắt)`} onPress={() => {}} s={s} /> : null}
             </View>
-          </View>
-          <View style={{ gap: 4 }}>
+            {step.kind === "judge" && makers.some((m) => m.agent === step.agent) ? (
+              <Text style={[s.muted, { color: KINDS.gate.color }]}>⚠ Đang tự chấm bài của chính {step.agent}. Chọn agent khác để điểm khách quan.</Text>
+            ) : null}
+          </View>}
+          {step.kind === "judge" || step.kind === "review" ? null : <View style={{ gap: 4 }}>
             <View style={s.row}>
-              <Text style={[s.th, s.grow]}>Dùng công cụ · có thể chọn nhiều, bỏ trống nếu agent tự làm</Text>
+              <Text style={[s.th, s.grow]}>{step.kind === "gate" ? "Kiểm trong · app chạy script/lint" : "Dùng công cụ · có thể chọn nhiều, bỏ trống nếu agent tự làm"}</Text>
               <Pressable accessibilityRole="button" onPress={() => setEditTools((v) => !v)}>
                 <Text style={{ color: editTools ? COLOR : s.c.foregroundMuted, fontSize: 11, fontWeight: "600" }}>{editTools ? "Xong" : "Sửa danh sách"}</Text>
               </Pressable>
@@ -440,8 +596,13 @@ function StepInspector({
                 }}
               />
             </View>
-          </View>
-          <View style={{ gap: 4 }}>
+          </View>}
+          {check ? (
+            <View style={{ gap: 4 }}>
+              <Text style={s.th}>{step.kind === "gate" ? "Kiểm gì · đo được bằng máy, mỗi dòng một điều" : step.kind === "judge" ? "Tiêu chí chấm · có trọng số càng tốt" : "Bạn cần xem / quyết định gì"}</Text>
+              <HowField value={step.how} onChange={(how) => set({ how })} placeholder={K.how} s={s} />
+            </View>
+          ) : <View style={{ gap: 4 }}>
             <Text style={s.th}>Cách làm</Text>
             <Segmented
               value={step.mode}
@@ -459,12 +620,22 @@ function StepInspector({
               placeholder={step.mode === "free" ? "Mục tiêu của bước, vd: texture sơn mờ giống concept, dùng app nào cũng được" : "Làm thế nào, thông số… gõ / để gọi skill"}
               s={s}
             />
-          </View>
+          </View>}
+          {step.kind === "judge" ? (
+            <View style={[s.row, { flexWrap: "wrap" }]}>
+              <Text style={s.th}>Ngưỡng qua</Text>
+              <Segmented value={step.min} color={K.color} options={[5, 6, 7, 8, 9].map((n) => ({ v: n, text: `≥ ${n}đ` }))} onChange={(min) => set({ min }, true)} s={s} />
+            </View>
+          ) : null}
           <View style={[s.row, { flexWrap: "wrap" }]}>
-            <Text style={s.th}>Tự sửa tối đa</Text>
-            <Segmented value={step.retries} color={COLOR} options={[0, 1, 2, 3, 5].map((n) => ({ v: n, text: n ? `${n} lần` : "Không" }))} onChange={(retries) => set({ retries }, true)} s={s} />
-            <View style={{ width: 10 }} />
-            <Chip mark="check" on={step.review} color="#F43F5E" text="Dừng cho tôi xem" onPress={() => set({ review: !step.review }, true)} s={s} />
+            {step.kind === "review" ? null : (
+              <>
+                <Text style={s.th}>{check ? "Trượt thì quay lại sửa tối đa" : "Tự sửa tối đa"}</Text>
+                <Segmented value={step.retries} color={check ? K.color : COLOR} options={[0, 1, 2, 3, 5].map((n) => ({ v: n, text: n ? `${n} lần` : "Không" }))} onChange={(retries) => set({ retries }, true)} s={s} />
+                <View style={{ width: 10 }} />
+              </>
+            )}
+            {step.kind === "step" ? <Chip mark="check" on={step.review} color="#F43F5E" text="Dừng cho tôi xem" onPress={() => set({ review: !step.review }, true)} s={s} /> : null}
             <View style={s.grow} />
             <IconButton icon="RotateCcw" label="Chạy lại từ bước này, dùng lại kết quả các bước trước" text="Chạy lại từ đây" tone={COLOR} onPress={() => onRerun(step.id)} s={s} />
           </View>
@@ -498,6 +669,123 @@ function StepInspector({
           <Text style={s.muted}>Chưa có lượt nào chạy qua {out ? "đầu ra" : "bước"} này.</Text>
         )}
       </View>}
+    </View>
+  );
+}
+
+// ---------- luật, độ chín, lịch sử ----------
+
+const RULE = "#EAB308";
+
+/** Luật & bài học: chat chốt được gì thì ghi vào đây; mọi lượt chạy và skill đều phải theo. */
+function RulesBox({ lab, onChange, s }: { lab: Lab; onChange(l: Lab, now?: boolean): void; s: Styles }) {
+  const [text, setText] = useState("");
+  const add = () => {
+    const v = text.trim();
+    if (!v) return;
+    setText("");
+    onChange({ ...lab, rules: [...lab.rules, { id: uid(), text: v, at: new Date().toISOString(), by: "Bạn" }] }, true);
+  };
+  return (
+    <View style={[s.card, { gap: 6, borderWidth: 1, borderColor: tint(RULE, 0.4) }]}>
+      <View style={s.row}>
+        <Text style={[s.strong, { color: RULE }]}>📜 Luật & bài học ({lab.rules.length})</Text>
+        <Text style={[s.muted, s.grow, { fontSize: 11 }]}>Mỗi lần hỏng hay chốt cách làm, ghi một luật. Agent chạy workflow bắt buộc theo.</Text>
+      </View>
+      {lab.rules.map((r, i) => (
+        <View key={r.id} style={[s.row, { alignItems: "flex-start" }]}>
+          <Text style={[s.muted, { width: 18 }]}>{i + 1}.</Text>
+          <TextInput
+            style={[s.input, { paddingVertical: 3 }]}
+            multiline
+            value={r.text}
+            onChangeText={(v) => onChange({ ...lab, rules: lab.rules.map((x) => (x.id === r.id ? { ...x, text: v } : x)) })}
+          />
+          <Text style={[s.muted, { fontSize: 10, width: 70 }]} numberOfLines={2}>
+            {r.by}
+          </Text>
+          <IconButton icon="X" label="Xoá luật" tone="danger" onPress={() => onChange({ ...lab, rules: lab.rules.filter((x) => x.id !== r.id) }, true)} s={s} />
+        </View>
+      ))}
+      <View style={s.row}>
+        <TextInput
+          style={[s.input, { paddingVertical: 4 }]}
+          value={text}
+          onChangeText={setText}
+          onSubmitEditing={add}
+          placeholder='vd: "Tripo luôn dùng multiview 4 ảnh, không dùng 1 ảnh" (Enter)'
+          placeholderTextColor={s.c.foregroundMuted}
+        />
+        <IconButton icon="Plus" text="Thêm" label="Thêm luật" tone={RULE} disabled={!text.trim()} onPress={add} s={s} />
+      </View>
+    </View>
+  );
+}
+
+/** Độ chín: workflow đã đủ mảnh để tự chạy "xịn" chưa, thiếu gì. */
+function MaturityCard({ lab, heat, runs, s }: { lab: Lab; heat: Record<string, StepHeat>; runs: number; s: Styles }) {
+  const m = maturity(lab, heat, runs);
+  const [open, setOpen] = useState(false);
+  const color = m.score >= 90 ? "#10B981" : m.score >= 65 ? "#06B6D4" : m.score >= 35 ? "#F59E0B" : "#94A3B8";
+  const miss = m.items.filter((i) => !i.ok);
+  return (
+    <View style={[s.card, { gap: 6, borderWidth: 1, borderColor: tint(color, 0.45) }]}>
+      <Pressable accessibilityRole="button" onPress={() => setOpen((v) => !v)} style={[s.row, { flexWrap: "wrap" }]}>
+        <Text style={[s.strong, { color }]}>🏁 Độ chín: {m.level}</Text>
+        <View style={{ flex: 1, minWidth: 80, height: 6, borderRadius: 3, backgroundColor: tint("#94A3B8", 0.2), overflow: "hidden" }}>
+          <View style={{ width: `${m.score}%`, height: 6, backgroundColor: color }} />
+        </View>
+        <Text style={s.muted}>
+          {m.items.length - miss.length}/{m.items.length} · {open ? "thu gọn" : miss.length ? `thiếu ${miss.length}, bấm để xem` : "xem"}
+        </Text>
+      </Pressable>
+      {open
+        ? m.items.map((i) => (
+            <View key={i.id} style={[s.row, { alignItems: "flex-start" }]}>
+              <Text style={{ width: 16, color: i.ok ? "#10B981" : s.c.foregroundMuted, fontWeight: "800" }}>{i.ok ? "✓" : "○"}</Text>
+              <View style={[s.grow, { gap: 1 }]}>
+                <Text style={[s.text, { fontSize: 12.5, fontWeight: "600", opacity: i.ok ? 0.7 : 1 }]}>{i.title}</Text>
+                <Text style={[s.muted, { fontSize: 11 }]}>{i.why}</Text>
+                {!i.ok && i.todo ? <Text style={{ color: KINDS.gate.color, fontSize: 11.5 }}>→ {i.todo}</Text> : null}
+              </View>
+            </View>
+          ))
+        : miss[0]
+          ? <Text style={{ color: KINDS.gate.color, fontSize: 11.5 }}>Việc nên làm tiếp: {miss[0].title.toLowerCase()}{miss[0].todo ? ` — ${miss[0].todo}` : ""}</Text>
+          : null}
+    </View>
+  );
+}
+
+/** Lịch sử sửa tree: ai sửa (bạn / chat nào), sửa gì; hoàn tác về bản trước một lần sửa. */
+function ChangesBox({ lab, changes, s }: { lab: Lab; changes: LabOverview["changes"][string]; s: Styles }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const revert = useRpc(labRevertRpc);
+  const [open, setOpen] = useState(false);
+  const m = useMutation({
+    mutationFn: (rev: number) => revert({ labId: lab.id, rev }),
+    onSuccess: (r) => (qc.setQueryData(KEY, r), toast.show("Đã hoàn tác", { variant: "success" })),
+    onError: (e) => toast.error(errText(e)),
+  });
+  if (!changes?.length) return null;
+  const shown = open ? changes : changes.slice(0, 3);
+  return (
+    <View style={{ gap: 4 }}>
+      <Pressable accessibilityRole="button" onPress={() => setOpen((v) => !v)} style={s.row}>
+        <Icon name="History" size={13} color={s.c.foregroundMuted} />
+        <Text style={s.th}>Lịch sử sửa ({changes.length})</Text>
+        <Text style={[s.muted, { fontSize: 11 }]}>{open ? "thu gọn" : changes.length > 3 ? "xem hết" : ""}</Text>
+      </Pressable>
+      {shown.map((c) => (
+        <View key={`${c.rev}-${c.at}`} style={[s.row, { alignItems: "flex-start" }]}>
+          <Text style={[s.muted, { fontSize: 11, width: 44 }]}>{new Date(c.at).toLocaleTimeString().slice(0, 5)}</Text>
+          <Text style={[s.text, s.grow, { fontSize: 12 }]}>
+            <Text style={{ fontWeight: "700", color: c.by.startsWith("chat") ? "#EC4899" : s.c.foreground }}>{c.by}</Text>: {c.summary}
+          </Text>
+          <IconButton icon="Undo2" label="Trả tree về như trước lần sửa này" disabled={m.isPending} onPress={() => m.mutate(c.rev)} s={s} />
+        </View>
+      ))}
     </View>
   );
 }
@@ -621,6 +909,20 @@ function BriefBox({
           value={lab.goal}
           onChangeText={(goal) => onChange({ ...lab, goal })}
           placeholder="vd: Xe pháo sci-fi midpoly vẽ tay, sơn mờ, bánh và nòng tách riêng, chạy được trong Unity"
+          placeholderTextColor={s.c.foregroundMuted}
+        />
+      </View>
+
+      <View style={{ gap: 3 }}>
+        <Text style={s.th}>
+          Tiêu chí hoàn thành <Text style={{ fontWeight: "400" }}>· mỗi dòng một điều đo được, đầu ra phải đạt hết</Text>
+        </Text>
+        <TextInput
+          style={[s.input, { minHeight: 56, textAlignVertical: "top" }]}
+          multiline
+          value={lab.done}
+          onChangeText={(done) => onChange({ ...lab, done })}
+          placeholder={"vd:\n≤ 8000 tris, UV không chồng, texel density đều\nChấm khớp concept ≥ 8/10 (Codex chấm)\nUnity console 0 lỗi, pivot bánh đúng trục"}
           placeholderTextColor={s.c.foregroundMuted}
         />
       </View>
@@ -804,50 +1106,51 @@ function PromoteModal({ lab, leaf, onClose, onDone, s }: { lab: Lab; leaf: strin
 }
 
 
-// ---------- tab ----------
+// ---------- bàn làm việc của một tree (dùng ở tab Thử nghiệm và bảng rời cạnh chat) ----------
 
-export function LabTab({ theme, compact, navigation, onPromoted }: { theme: PluginTheme; compact: boolean; navigation?: Navigation; onPromoted(archId: string): void }) {
-  const s = useStyles(theme, compact);
+export function LabWorkbench({
+  d,
+  current,
+  s,
+  navigation,
+  panel = false,
+  onPromoted,
+  onDeleted,
+}: {
+  d: LabOverview;
+  current: Lab;
+  s: Styles;
+  navigation?: Navigation;
+  /** Bảng rời cạnh chat: gọn hơn (ẩn phần chạy thử dài). */
+  panel?: boolean;
+  onPromoted?(archId: string): void;
+  onDeleted?(): void;
+}) {
   const qc = useQueryClient();
   const toast = useToast();
-  const saveRpc = useRpc(labSaveRpc);
   const deleteRpc = useRpc(labDeleteRpc);
-  const q = useLab();
-  const d: LabOverview | undefined = q.data;
-  const [currentId, setCurrentId] = useState<string | null>(null);
-  const [draft, setDraft] = useState<Lab | null>(null);
+  const { draft, setDraft, change, undo, cancel, saving, remoteAt } = useLabDraft(current);
   const [selected, setSelected] = useState<string | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [rerun, setRerun] = useState<string | null>(null);
-  const [adding, setAdding] = useState(false);
   const [promoteLeaf, setPromoteLeaf] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
-
-  const current = d?.labs.find((l) => l.id === currentId) ?? d?.labs[0] ?? null;
   useEffect(() => {
-    setDraft(current ? structuredClone(current) : null);
     setSelected(null);
     setPicked(new Set());
     setRerun(null);
-    hist.current = { undo: [], redo: [], at: 0 };
-  }, [current?.id]);
-  // Project có thể được gán ở bảng Project: kéo giá trị mới về bản nháp để lần lưu sau không ghi đè.
-  useEffect(() => {
-    if (!current) return;
-    setDraft((dr) => (dr && dr.id === current.id && dr.project !== current.project ? { ...dr, project: current.project } : dr));
-  }, [current?.id, current?.project]);
+  }, [current.id]);
 
-  const save = useMutation({ mutationFn: (lab: Lab) => saveRpc({ lab }), onSuccess: (r) => qc.setQueryData(KEY, r), onError: (e) => toast.error(errText(e)) });
   const remove = useMutation({
     mutationFn: (id: string) => {
       // Huỷ lần lưu đang chờ, kẻo nó tới sau và ghi lại thử nghiệm vừa xoá.
-      if (timer.current) clearTimeout(timer.current);
+      cancel();
       return deleteRpc({ id });
     },
     onSuccess: (r) => {
       qc.setQueryData(KEY, r);
-      setCurrentId(null);
       setConfirmDelete(false);
+      onDeleted?.();
     },
   });
   const moveRpc = useRpc(labMoveRpc);
@@ -856,42 +1159,6 @@ export function LabTab({ theme, compact, navigation, onPromoted }: { theme: Plug
     onSuccess: (r) => qc.setQueryData(KEY, r),
     onError: (e) => toast.error(errText(e)),
   });
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  /** Lịch sử hoàn tác của thử nghiệm đang mở (tối đa 100 bước). */
-  const hist = useRef<{ undo: Lab[]; redo: Lab[]; at: number }>({ undo: [], redo: [], at: 0 });
-  const draftRef = useRef(draft);
-  draftRef.current = draft;
-  const persist = (l: Lab, now: boolean) => {
-    setDraft(l);
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => save.mutate(l), now ? 0 : 700);
-  };
-  const change = (l: Lab, now = false) => {
-    const prev = draftRef.current;
-    const h = hist.current;
-    // Gõ chữ liên tục (now=false, cách nhau < 1s) gộp thành một bước hoàn tác.
-    const typing = !now && Date.now() - h.at < 1000;
-    if (prev && prev.id === l.id && !typing) {
-      h.undo = [...h.undo.slice(-99), prev];
-      h.redo = [];
-    }
-    h.at = now ? 0 : Date.now();
-    persist(l, now);
-  };
-  const undo = (back: boolean) => {
-    const h = hist.current;
-    const cur = draftRef.current;
-    const from = back ? h.undo : h.redo;
-    const to = back ? h.redo : h.undo;
-    const l = from.pop();
-    if (!l || !cur) return;
-    to.push(cur);
-    h.at = 0;
-    // Hộp đang chọn đã biến mất sau hoàn tác thì bỏ chọn.
-    if (selectedRef.current && !l.steps.some((x) => x.id === selectedRef.current)) setSelected(null);
-    // project không nằm trong hoàn tác (đổi riêng qua gán project), giữ giá trị hiện tại.
-    persist({ ...l, project: cur.project }, true);
-  };
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
   // Ctrl/⌘+Z hoàn tác, Ctrl/⌘+Shift+Z hoặc Ctrl+Y làm lại. Đang gõ trong ô chữ thì để ô chữ tự xử lý.
@@ -908,16 +1175,18 @@ export function LabTab({ theme, compact, navigation, onPromoted }: { theme: Plug
       const k = e.key.toLowerCase();
       if (k === "z" || k === "y") {
         e.preventDefault();
-        undoRef.current(k === "z" && !e.shiftKey);
+        const l = undoRef.current(k === "z" && !e.shiftKey);
+        // Hộp đang chọn đã biến mất sau hoàn tác thì bỏ chọn.
+        if (l && selectedRef.current && !l.steps.some((x) => x.id === selectedRef.current)) setSelected(null);
       }
     };
     w.addEventListener("keydown", onKey);
     return () => w.removeEventListener("keydown", onKey);
   }, []);
 
-  const heat = (current && d?.heat[current.id]) || {};
-  const runs = useMemo(() => (d && current ? d.runs.filter((r) => r.labId === current.id) : []), [d, current?.id]);
-  const allResults = useMemo(() => runs.flatMap((r) => d?.results[r.id] ?? []), [runs, d]);
+  const heat = d.heat[current.id] || {};
+  const runs = useMemo(() => d.runs.filter((r) => r.labId === current.id), [d, current.id]);
+  const allResults = useMemo(() => runs.flatMap((r) => d.results[r.id] ?? []), [runs, d]);
   // Nút thắt: bước có tỉ lệ hỏng cao nhất trong những bước đã chạy.
   const bottleneck = useMemo(() => {
     let best: { id: string; w: number } | null = null;
@@ -927,12 +1196,198 @@ export function LabTab({ theme, compact, navigation, onPromoted }: { theme: Plug
     }
     return best?.id ?? null;
   }, [heat]);
+  // Chat vừa sửa tree: chớp viền vài giây cho dễ thấy.
+  const [flash, setFlash] = useState(false);
+  useEffect(() => {
+    if (!remoteAt) return;
+    setFlash(true);
+    const t = setTimeout(() => setFlash(false), 2500);
+    return () => clearTimeout(t);
+  }, [remoteAt]);
 
+  if (!draft || draft.id !== current.id) return <Text style={s.muted}>Đang tải…</Text>;
+  const step = draft.steps.find((x) => x.id === selected) ?? null;
+  const outputs = outputsOf(draft.steps);
+  const changes = d.changes[draft.id] ?? [];
+  const lastChat = changes.find((c) => c.by.startsWith("chat"));
+
+  return (
+    <View style={{ gap: 12 }}>
+      <View style={s.row}>
+        <TextInput style={[s.input, { flex: 0, width: 46, textAlign: "center" }]} value={draft.icon} onChangeText={(icon) => change({ ...draft, icon })} />
+        <TextInput style={[s.input, { fontWeight: "600" }]} value={draft.name} onChangeText={(name) => change({ ...draft, name })} />
+        {saving ? <Text style={s.muted}>Đang lưu…</Text> : null}
+        <IconButton icon="Trash2" label="Xoá thử nghiệm" tone="danger" onPress={() => setConfirmDelete(true)} s={s} />
+      </View>
+      <MaturityCard lab={draft} heat={heat} runs={runs.length} s={s} />
+      <BriefBox
+        lab={draft}
+        outDir={d.outDirs[draft.id] ?? ""}
+        projects={d.projects}
+        onChange={change}
+        onMove={(project) => {
+          setDraft((dr) => (dr ? { ...dr, project } : dr));
+          moveLab.mutate({ labId: draft.id, project });
+        }}
+        s={s}
+      />
+      {panel ? null : (
+        <View style={[s.row, { flexWrap: "wrap" }]}>
+          <Pressable
+            accessibilityRole="switch"
+            accessibilityState={{ checked: !!draft.skill }}
+            onPress={() => change({ ...draft, skill: draft.skill ? "" : skillSlug(draft.name) }, true)}
+            style={[s.chip, draft.skill ? { backgroundColor: "#EC4899", borderColor: "#EC4899" } : null]}
+          >
+            <Text style={draft.skill ? [s.chipTextOn, { color: "#fff" }] : s.chipText}>✨ Gọi trong chat như skill</Text>
+          </Pressable>
+          {draft.skill ? (
+            <>
+              <Text style={s.muted}>/</Text>
+              <TextInput style={[s.input, { maxWidth: 240 }]} value={draft.skill} onChangeText={(v) => change({ ...draft, skill: v.toLowerCase().replace(/[^a-z0-9-]/g, "-") })} />
+              <Text style={s.muted}>mọi chat Claude/Codex mới đều gọi được</Text>
+            </>
+          ) : null}
+        </View>
+      )}
+
+      {/* Đồ thị và ô Nhờ AI chung một khung: AI sửa chính đồ thị này. */}
+      <View style={[s.card, { gap: 8, borderWidth: flash ? 2 : 1, borderColor: flash ? "#EC4899" : tint(COLOR, 0.3) }]}>
+        <View style={[s.row, { flexWrap: "wrap" }]}>
+          <Text style={s.strong}>🧩 Đồ thị thử nghiệm</Text>
+          <Pill text={`${outputs.length} đầu ra = ${outputs.length} kết quả sẽ thử`} color={OUT} s={s} />
+          {flash && lastChat ? <Pill text={`✨ ${lastChat.by} vừa sửa: ${lastChat.summary.slice(0, 60)}`} color="#EC4899" s={s} /> : null}
+          <View style={s.grow} />
+          {(["gate", "judge", "review"] as const).map((k) => (
+            <Text key={k} style={{ color: KINDS[k].color, fontSize: 11, fontWeight: "700" }}>
+              {KINDS[k].icon} {KINDS[k].label}
+            </Text>
+          ))}
+          <Text style={s.muted}>│</Text>
+          {(["ok", "retry", "fail"] as const).map((k) => (
+            <Text key={k} style={{ color: STATUS[k].color, fontSize: 11, fontWeight: "600" }}>
+              ● {STATUS[k].label}
+            </Text>
+          ))}
+          <Text style={{ color: "#94A3B8", fontSize: 11 }}>● chưa chạy</Text>
+        </View>
+
+        <GraphEditor
+          lab={draft}
+          heat={heat}
+          heatOf={heatOf}
+          selected={selected}
+          bottleneck={bottleneck}
+          picked={picked}
+          onSelect={setSelected}
+          onChange={change}
+          onPick={(id) => {
+            const next = new Set(picked);
+            if (next.has(id)) next.delete(id);
+            else next.add(id);
+            setPicked(next);
+          }}
+          s={s}
+        />
+        <Text style={[s.muted, { fontSize: 11 }]}>Chuột phải lên một hộp → chèn 🚦 cổng kiểm / ⚖️ chấm điểm / 👤 người duyệt ngay sau nó.</Text>
+        <ChangesBox lab={draft} changes={changes} s={s} />
+        <AiBox lab={draft} onApply={(l) => change(l, true)} s={s} />
+      </View>
+
+      {step ? (
+        <StepInspector
+          lab={draft}
+          step={step}
+          heat={heat[step.id]}
+          results={allResults}
+          runs={runs}
+          onChange={change}
+          onSelect={setSelected}
+          onRerun={(id) => setRerun(id)}
+          agents={d.agents.length ? d.agents : AGENTS}
+          s={s}
+        />
+      ) : null}
+
+      <RulesBox lab={draft} onChange={change} s={s} />
+
+      <RunBox
+        lab={draft}
+        picked={[...picked]}
+        rerun={rerun}
+        runs={runs}
+        providers={d.providers}
+        outDir={d.outDirs[draft.id] ?? ""}
+        onPickAll={() => setPicked(new Set(outputs.map((o) => o.id)))}
+        onClear={() => {
+          setPicked(new Set());
+          setRerun(null);
+        }}
+        onStarted={(ids) => {
+          setPicked(new Set());
+          setRerun(null);
+          if (ids[0]) navigation?.openAgent({ agentId: ids[0] });
+        }}
+        s={s}
+      />
+
+      {runs.length ? (
+        <View style={{ gap: 8 }}>
+          <Text style={s.th}>Các lượt đã chạy ({runs.length})</Text>
+          {runs.slice(0, panel ? 4 : 12).map((r) => (
+            <RunRow
+              key={r.id}
+              run={r}
+              lab={draft}
+              results={d.results[r.id] ?? []}
+              onOpen={() => navigation?.openAgent({ agentId: r.agentId })}
+              onPromote={() => setPromoteLeaf(r.leaf)}
+              s={s}
+            />
+          ))}
+        </View>
+      ) : null}
+      <PromoteModal
+        lab={draft}
+        leaf={promoteLeaf}
+        onClose={() => setPromoteLeaf(null)}
+        onDone={(archId) => {
+          setPromoteLeaf(null);
+          toast.show("Đã tạo kiến trúc từ nhánh", { variant: "success" });
+          onPromoted?.(archId);
+        }}
+        s={s}
+      />
+      <Modal title="Xoá thử nghiệm?" open={confirmDelete} onOpenChange={(o) => !o && setConfirmDelete(false)}>
+        <Modal.Content>
+          <Text style={s.text}>Xoá "{current.name}" cùng các lượt chạy đã ghi. Lịch sử chat và file kết quả vẫn còn.</Text>
+          <ModalActions onCancel={() => setConfirmDelete(false)} confirm="Xoá" danger busy={remove.isPending} onConfirm={() => remove.mutate(current.id)} s={s} />
+        </Modal.Content>
+      </Modal>
+    </View>
+  );
+}
+
+export function NewLabButton({ onCreated, s }: { onCreated(id: string): void; s: Styles }) {
+  const [adding, setAdding] = useState(false);
+  return (
+    <>
+      <ZoneButton label="Thử nghiệm mới" icon="Plus" color={COLOR} onPress={() => setAdding(true)} s={s} />
+      <NewLab open={adding} onClose={() => setAdding(false)} onCreated={onCreated} s={s} />
+    </>
+  );
+}
+
+// ---------- tab ----------
+
+export function LabTab({ theme, compact, navigation, onPromoted }: { theme: PluginTheme; compact: boolean; navigation?: Navigation; onPromoted(archId: string): void }) {
+  const s = useStyles(theme, compact);
+  const q = useLab();
+  const d: LabOverview | undefined = q.data;
+  const [currentId, setCurrentId] = useState<string | null>(null);
   if (q.error) return <Text style={s.error}>{errText(q.error)}</Text>;
   if (!d) return <Text style={s.muted}>Đang tải…</Text>;
-
-  const step = draft?.steps.find((x) => x.id === selected) ?? null;
-  const outputs = draft ? outputsOf(draft.steps) : [];
+  const current = d.labs.find((l) => l.id === currentId) ?? d.labs[0] ?? null;
 
   return (
     <View style={{ gap: 16 }}>
@@ -940,8 +1395,8 @@ export function LabTab({ theme, compact, navigation, onPromoted }: { theme: Plug
         title="Thử nghiệm workflow"
         color={COLOR}
         count={d.labs.length}
-        hint="Tìm cách làm khả thi trước khi xây kiến trúc. Đặt hộp tự do trên canvas và nối dây từ nốt phải sang nốt trái. Một hộp nối ra 2 hộp = rẽ nhánh (thử 2 cách); 2 hộp nối vào 1 hộp = 2 việc trước chạy song song, xong cả hai mới làm tiếp. Hộp 📥 Đầu vào có sẵn; mỗi hộp 🎯 Đầu ra là một kết quả sẽ chạy thử. Mỗi hộp việc có một agent chịu trách nhiệm (Claude, Codex, hoặc Bạn tự làm) và các công cụ agent đó điều khiển. Màu là bản đồ điểm yếu từ các lượt chạy thật: xanh ổn, vàng phải sửa nhiều, đỏ hay hỏng, 🔥 nút thắt."
-        right={<ZoneButton label="Thử nghiệm mới" icon="Plus" color={COLOR} onPress={() => setAdding(true)} s={s} />}
+        hint="Tìm cách làm khả thi trước khi xây kiến trúc. Đặt hộp tự do trên canvas và nối dây từ nốt phải sang nốt trái. Một hộp nối ra 2 hộp = rẽ nhánh (thử 2 cách); 2 hộp nối vào 1 hộp = 2 việc trước chạy song song. Hộp 📥 Đầu vào có sẵn; mỗi hộp 🎯 Đầu ra là một kết quả sẽ chạy thử. Hộp kiểm: 🚦 cổng kiểm bằng máy, ⚖️ chấm điểm bởi agent khác, 👤 người duyệt. Mở bảng Test tree cạnh chat để chat sửa tree realtime khi bạn bảo. Màu là bản đồ điểm yếu: xanh ổn, vàng phải sửa nhiều, đỏ hay hỏng, 🔥 nút thắt."
+        right={<NewLabButton onCreated={(id) => setCurrentId(id)} s={s} />}
         s={s}
       >
         {d.labs.length ? (
@@ -960,157 +1415,8 @@ export function LabTab({ theme, compact, navigation, onPromoted }: { theme: Plug
         ) : (
           <Text style={s.muted}>Chưa có thử nghiệm. Bấm "Thử nghiệm mới", chọn mẫu "3 option xe02" để xem ngay cây có kết quả thật.</Text>
         )}
-        {draft ? (
-          <>
-            <View style={s.row}>
-              <TextInput style={[s.input, { flex: 0, width: 46, textAlign: "center" }]} value={draft.icon} onChangeText={(icon) => change({ ...draft, icon })} />
-              <TextInput style={[s.input, { fontWeight: "600" }]} value={draft.name} onChangeText={(name) => change({ ...draft, name })} />
-              {save.isPending ? <Text style={s.muted}>Đang lưu…</Text> : null}
-              <IconButton icon="Trash2" label="Xoá thử nghiệm" tone="danger" onPress={() => setConfirmDelete(true)} s={s} />
-            </View>
-            <BriefBox
-              lab={draft}
-              outDir={d.outDirs[draft.id] ?? ""}
-              projects={d.projects}
-              onChange={change}
-              onMove={(project) => {
-                setDraft((dr) => (dr ? { ...dr, project } : dr));
-                moveLab.mutate({ labId: draft.id, project });
-              }}
-              s={s}
-            />
-            <View style={[s.row, { flexWrap: "wrap" }]}>
-              <Pressable
-                accessibilityRole="switch"
-                accessibilityState={{ checked: !!draft.skill }}
-                onPress={() => change({ ...draft, skill: draft.skill ? "" : skillSlug(draft.name) }, true)}
-                style={[s.chip, draft.skill ? { backgroundColor: "#EC4899", borderColor: "#EC4899" } : null]}
-              >
-                <Text style={draft.skill ? [s.chipTextOn, { color: "#fff" }] : s.chipText}>✨ Gọi trong chat như skill</Text>
-              </Pressable>
-              {draft.skill ? (
-                <>
-                  <Text style={s.muted}>/</Text>
-                  <TextInput style={[s.input, { maxWidth: 240 }]} value={draft.skill} onChangeText={(v) => change({ ...draft, skill: v.toLowerCase().replace(/[^a-z0-9-]/g, "-") })} />
-                  <Text style={s.muted}>mọi chat Claude/Codex mới đều gọi được</Text>
-                </>
-              ) : null}
-            </View>
-
-            {/* Đồ thị và ô Nhờ AI chung một khung: AI sửa chính đồ thị này. */}
-            <View style={[s.card, { gap: 8, borderWidth: 1, borderColor: tint(COLOR, 0.3) }]}>
-            <View style={[s.row, { flexWrap: "wrap" }]}>
-              <Text style={s.strong}>🧩 Đồ thị thử nghiệm</Text>
-              <Pill text={`${outputs.length} đầu ra = ${outputs.length} kết quả sẽ thử`} color={OUT} s={s} />
-              <View style={s.grow} />
-              {(d.agents.length ? d.agents : AGENTS).map((a) => (
-                <Text key={a.id} style={{ color: a.color, fontSize: 11, fontWeight: "700" }}>
-                  ● {a.id}
-                </Text>
-              ))}
-              <Text style={s.muted}>│</Text>
-              {(["ok", "retry", "fail"] as const).map((k) => (
-                <Text key={k} style={{ color: STATUS[k].color, fontSize: 11, fontWeight: "600" }}>
-                  ● {STATUS[k].label}
-                </Text>
-              ))}
-              <Text style={{ color: "#94A3B8", fontSize: 11 }}>● chưa chạy</Text>
-            </View>
-
-            <GraphEditor
-              lab={draft}
-              heat={heat}
-              heatOf={heatOf}
-              selected={selected}
-              bottleneck={bottleneck}
-              picked={picked}
-              onSelect={setSelected}
-              onChange={change}
-              onPick={(id) => {
-                const next = new Set(picked);
-                if (next.has(id)) next.delete(id);
-                else next.add(id);
-                setPicked(next);
-              }}
-              s={s}
-            />
-            <AiBox lab={draft} onApply={(l) => change(l, true)} s={s} />
-            </View>
-
-            {step ? (
-              <StepInspector
-                lab={draft}
-                step={step}
-                heat={heat[step.id]}
-                results={allResults}
-                runs={runs}
-                onChange={change}
-                onSelect={setSelected}
-                onRerun={(id) => setRerun(id)}
-                agents={d.agents.length ? d.agents : AGENTS}
-                s={s}
-              />
-            ) : null}
-
-            <RunBox
-              lab={draft}
-              picked={[...picked]}
-              rerun={rerun}
-              runs={runs}
-              providers={d.providers}
-              outDir={d.outDirs[draft.id] ?? ""}
-              onPickAll={() => setPicked(new Set(outputs.map((o) => o.id)))}
-              onClear={() => {
-                setPicked(new Set());
-                setRerun(null);
-              }}
-              onStarted={(ids) => {
-                setPicked(new Set());
-                setRerun(null);
-                if (ids[0]) navigation?.openAgent({ agentId: ids[0] });
-              }}
-              s={s}
-            />
-
-            {runs.length ? (
-              <View style={{ gap: 8 }}>
-                <Text style={s.th}>Các lượt đã chạy ({runs.length})</Text>
-                {runs.slice(0, 12).map((r) => (
-                  <RunRow
-                    key={r.id}
-                    run={r}
-                    lab={draft}
-                    results={d.results[r.id] ?? []}
-                    onOpen={() => navigation?.openAgent({ agentId: r.agentId })}
-                    onPromote={() => setPromoteLeaf(r.leaf)}
-                    s={s}
-                  />
-                ))}
-              </View>
-            ) : null}
-          </>
-        ) : null}
+        {current ? <LabWorkbench d={d} current={current} s={s} navigation={navigation} onPromoted={onPromoted} onDeleted={() => setCurrentId(null)} /> : null}
       </Section>
-      <NewLab open={adding} onClose={() => setAdding(false)} onCreated={(id) => setCurrentId(id)} s={s} />
-      {draft ? (
-        <PromoteModal
-          lab={draft}
-          leaf={promoteLeaf}
-          onClose={() => setPromoteLeaf(null)}
-          onDone={(archId) => {
-            setPromoteLeaf(null);
-            toast.show("Đã tạo kiến trúc từ nhánh", { variant: "success" });
-            onPromoted(archId);
-          }}
-          s={s}
-        />
-      ) : null}
-      <Modal title="Xoá thử nghiệm?" open={confirmDelete} onOpenChange={(o) => !o && setConfirmDelete(false)}>
-        <Modal.Content>
-          <Text style={s.text}>Xoá "{current?.name}" cùng các lượt chạy đã ghi. Lịch sử chat và file kết quả vẫn còn.</Text>
-          <ModalActions onCancel={() => setConfirmDelete(false)} confirm="Xoá" danger busy={remove.isPending} onConfirm={() => current && remove.mutate(current.id)} s={s} />
-        </Modal.Content>
-      </Modal>
     </View>
   );
 }

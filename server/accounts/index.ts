@@ -290,6 +290,7 @@ function startLogin(id: string): void {
   }
   const command = a.family === "claude" ? "claude auth login" : "codex login";
   const child = spawn(command, { shell: true, env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+  child.stdin?.on("error", () => {});
   const timer = setTimeout(stopLogin, 10 * 60_000);
   pending = { id, url: null, output: "", child, timer };
   const take = (chunk: Buffer) => {

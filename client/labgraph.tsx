@@ -2,7 +2,7 @@
 // Một nốt cắm được nhiều dây: 1 hộp nối ra 2 hộp = rẽ nhánh; 2 hộp nối vào 1 hộp = 2 việc chạy song song.
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { PanResponder, Pressable, ScrollView, Text, View } from "react-native";
-import { agentColor, childrenOf, makesCycle, outputsOf, parentsOf, type Lab, type LabStep, type StepHeat } from "../shared/lab";
+import { agentColor, childrenOf, isCheck, KINDS, makesCycle, outputsOf, parentsOf, type Lab, type LabStep, type StepHeat, type StepKind } from "../shared/lab";
 import { tint, type Styles } from "./styles";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { IconButton } from "./ui";
@@ -33,8 +33,17 @@ export const newStep = (x: number, y: number, patch: Partial<LabStep> = {}): Lab
   how: "",
   retries: 0,
   review: false,
+  min: 7,
   ...patch,
 });
+
+/** Hộp kiểm mới: tên + số vòng sửa mặc định theo loại. */
+export const checkPatch = (kind: StepKind, agent = "Claude"): Partial<LabStep> =>
+  kind === "gate"
+    ? { kind, title: "Cổng kiểm", retries: 2, agent }
+    : kind === "judge"
+      ? { kind, title: "Chấm điểm", retries: 2, agent: agent === "Codex" ? "Claude" : "Codex" }
+      : { kind, title: "Bạn duyệt", agent: "Bạn" };
 
 export interface HeatView {
   color: string;
@@ -215,30 +224,38 @@ function Tag({ text, dot, tool, s }: { text: string; dot?: string; tool?: boolea
 
 function BoxCard({ step, lab, heat, selected, target, bottleneck, s }: { step: LabStep; lab: Lab; heat: HeatView; selected: boolean; target: boolean; bottleneck: boolean; s: Styles }) {
   const kind = step.kind;
+  const check = isCheck(kind);
+  const k = KINDS[kind];
   const tone = kind === "output" ? OUT : kind === "input" ? IN : heat.color;
-  const border = target || selected ? COLOR : tone;
+  const border = target || selected ? COLOR : check ? k.color : tone;
   return (
     <View
       style={{
         width: W,
         height: H,
         // Đầu vào / đầu ra bo tròn hẳn thành viên thuốc để khác hộp việc vuông góc.
-        borderRadius: kind === "step" ? 10 : H / 2,
-        borderWidth: selected || target ? 2 : 1.5,
+        borderRadius: kind === "step" ? 10 : check ? 4 : H / 2,
+        borderWidth: selected || target ? 2 : check ? 2 : 1.5,
+        borderLeftWidth: check ? 6 : selected || target ? 2 : 1.5,
         borderStyle: kind === "output" && !selected ? "dashed" : "solid",
         borderColor: border,
         backgroundColor: target ? tint(COLOR, 0.28) : selected ? tint(COLOR, 0.14) : tint(tone, 0.1),
-        paddingHorizontal: kind === "step" ? 12 : 24,
+        paddingHorizontal: kind === "step" || check ? 12 : 24,
         paddingVertical: 6,
         gap: 3,
         overflow: "hidden",
       }}
     >
       <Text style={{ color: s.c.foreground, fontSize: 12.5, fontWeight: "600" }} numberOfLines={1}>
-        {kind === "output" ? "🎯 " : kind === "input" ? "📥 " : ""}
+        {kind === "step" ? "" : `${k.icon} `}
         {step.title}
       </Text>
-      {kind === "step" ? (
+      {check ? (
+        <Text style={{ color: k.color, fontSize: 10, fontWeight: "700" }} numberOfLines={1}>
+          {k.label}
+          {kind === "judge" ? ` · ${step.agent} chấm · ≥${step.min}đ` : kind === "gate" && step.tools.length ? ` · ${step.tools.join(", ")}` : ""}
+        </Text>
+      ) : kind === "step" ? (
         <View style={{ flexDirection: "row", gap: 3, flexWrap: "nowrap", overflow: "hidden" }}>
           <Tag text={step.agent === "Bạn" ? "Bạn" : step.agent} dot={agentColor(step.agent)} s={s} />
           {step.tools.slice(0, 2).map((t) => (
@@ -256,7 +273,7 @@ function BoxCard({ step, lab, heat, selected, target, bottleneck, s }: { step: L
       {kind !== "input" ? (
         <Text style={{ color: kind === "output" ? s.c.foregroundMuted : heat.color, fontSize: 10, fontWeight: "700" }} numberOfLines={1}>
           {bottleneck ? "🔥 Nút thắt · " : ""}
-          {kind === "step" ? [step.mode === "free" ? "tự do" : "", step.retries ? `↻${step.retries}` : "", step.review ? "👤 duyệt" : "", heat.text].filter(Boolean).join(" · ") : heat.text}
+          {kind === "step" || check ? [step.mode === "free" && kind === "step" ? "tự do" : "", step.retries ? (check ? `trượt→sửa ≤${step.retries}` : `↻${step.retries}`) : "", step.review ? "👤 duyệt" : "", heat.text].filter(Boolean).join(" · ") : heat.text}
         </Text>
       ) : null}
     </View>
@@ -510,6 +527,24 @@ export function GraphEditor({
     onChange({ ...lab, steps: [...lab.steps, n], edges: from && from.kind !== "output" ? [...lab.edges, { from: from.id, to: n.id }] : lab.edges }, true);
     onSelect(n.id);
   };
+  /** Chèn hộp ngay sau `from`: các dây đi ra của `from` chuyển sang đi ra từ hộp mới, các hộp sau dịch phải. */
+  const insertAfter = (from: LabStep, patch: Partial<LabStep>) => {
+    const n = newStep(from.x + W + 50, from.y, patch);
+    const kids = new Set(childrenOf(lab, from.id));
+    // Dịch mọi hộp phía sau sang phải cho có chỗ.
+    const after = new Set<string>();
+    const stack = [...kids];
+    while (stack.length) {
+      const c = stack.pop()!;
+      if (after.has(c)) continue;
+      after.add(c);
+      stack.push(...childrenOf(lab, c));
+    }
+    const steps2 = lab.steps.map((q) => (after.has(q.id) ? { ...q, x: q.x + W + 50 } : q));
+    const edges2 = lab.edges.map((e) => (e.from === from.id ? { from: n.id, to: e.to } : e));
+    onChange({ ...lab, steps: [...steps2, n], edges: [...edges2, { from: from.id, to: n.id }] }, true);
+    onSelect(n.id);
+  };
   const removeMany = (ids: Set<string>) => {
     const l = live.current.lab;
     // Hộp đầu vào không xoá được.
@@ -687,6 +722,9 @@ export function GraphEditor({
     } else if (box) {
       if (box.kind !== "output") {
         it.push({ icon: "ArrowRight", text: "Thêm hộp việc nối sau", run: () => addAfter(box, {}) });
+        it.push({ icon: "ShieldCheck", text: "Chèn 🚦 cổng kiểm ngay sau", run: () => insertAfter(box, checkPatch("gate", box.agent)), tone: KINDS.gate.color });
+        it.push({ icon: "Scale", text: "Chèn ⚖️ chấm điểm ngay sau", run: () => insertAfter(box, checkPatch("judge", box.agent)), tone: KINDS.judge.color });
+        it.push({ icon: "UserCheck", text: "Chèn 👤 người duyệt ngay sau", run: () => insertAfter(box, checkPatch("review")), tone: KINDS.review.color });
         it.push({ icon: "Target", text: "Thêm hộp đầu ra nối sau", run: () => addAfter(box, outPatch()), tone: OUT });
       }
       if (box.kind !== "input") {
@@ -695,6 +733,9 @@ export function GraphEditor({
       }
     } else {
       it.push({ icon: "Plus", text: "Thêm hộp việc ở đây", run: () => addAt(menu.cx, menu.cy, {}), tone: COLOR });
+      it.push({ icon: "ShieldCheck", text: "Thêm 🚦 cổng kiểm ở đây", run: () => addAt(menu.cx, menu.cy, checkPatch("gate")), tone: KINDS.gate.color });
+      it.push({ icon: "Scale", text: "Thêm ⚖️ chấm điểm ở đây", run: () => addAt(menu.cx, menu.cy, checkPatch("judge")), tone: KINDS.judge.color });
+      it.push({ icon: "UserCheck", text: "Thêm 👤 người duyệt ở đây", run: () => addAt(menu.cx, menu.cy, checkPatch("review")), tone: KINDS.review.color });
       it.push({ icon: "Target", text: "Thêm hộp đầu ra ở đây", run: () => addAt(menu.cx, menu.cy, outPatch()), tone: OUT });
       it.push(null);
       it.push({ icon: "LayoutGrid", text: "Xếp gọn", run: tidy });
@@ -855,7 +896,7 @@ export function GraphEditor({
               }}
             >
               <View style={{ opacity: move?.ids.has(st.id) ? 0.85 : 1 }}>
-                <BoxCard step={st} lab={lab} heat={st.kind === "step" ? heatOf(heat[st.id]) : st.kind === "output" ? heatOf(heat[st.id]) : { color: IN, text: "" }} selected={chosen(st.id)} target={wireTarget === st.id} bottleneck={bottleneck === st.id} s={s} />
+                <BoxCard step={st} lab={lab} heat={st.kind === "input" ? { color: IN, text: "" } : heatOf(heat[st.id])} selected={chosen(st.id)} target={wireTarget === st.id} bottleneck={bottleneck === st.id} s={s} />
               </View>
             </Box>
           ))}

@@ -79,6 +79,8 @@ function checkStdio(config: Extract<ServerConfig, { type: "stdio" }>, timeoutMs:
       return;
     }
 
+    // MCP thoát ngay (vd texturecraft-app khi app chưa mở) → ghi stdin ra EPIPE; không bắt là sập cả plugin.
+    child.stdin?.on("error", () => {});
     const finish = (h: Health) => {
       if (done) return;
       done = true;

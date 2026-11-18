@@ -59,6 +59,7 @@ function run(cmd: string, args: string[], prompt: string, env: NodeJS.ProcessEnv
       const text = out.trim();
       resolve(code === 0 && text && !BAD.test(text.slice(0, 120)) ? text : null);
     });
+    child.stdin.on("error", () => {}); // tiến trình thoát sớm → EPIPE, lỗi thật báo qua close/error
     child.stdin.end(prompt);
   });
 }
