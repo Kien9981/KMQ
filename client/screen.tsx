@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { AccountsTab } from "./accounts";
-import { BuildTab } from "./build";
+import { WorkflowsTab } from "./workflows";
 import { FoldersTab } from "./folders";
 import { McpTab } from "./mcp";
 import { OrchestrationTab } from "./orchestration";
@@ -15,7 +15,7 @@ import { useStyles, ZONE, tint } from "./styles";
 const TABS = [
   { id: "accounts", label: "Tài khoản", icon: "Users" },
   { id: "folders", label: "Đính kèm", icon: "Paperclip" },
-  { id: "architecture", label: "Xây dựng kiến trúc", icon: "Workflow" },
+  { id: "architecture", label: "Workflow tree", icon: "Workflow" },
   { id: "orchestration", label: "Vai trò", icon: "UserCog" },
   { id: "mcp", label: "MCP", icon: "Plug" },
   { id: "skills", label: "Skill", icon: "Sparkles" },
@@ -136,7 +136,7 @@ export function KmqScreen({ theme, layout, params, navigation }: PluginScreenPro
       ) : tab === "orchestration" ? (
         <OrchestrationTab theme={theme} compact={layout.compact} />
       ) : tab === "architecture" ? (
-        <BuildTab theme={theme} compact={layout.compact} navigation={navigation} />
+        <WorkflowsTab theme={theme} compact={layout.compact} navigation={navigation} />
       ) : (
         <FoldersTab theme={theme} compact={layout.compact} />
       )}

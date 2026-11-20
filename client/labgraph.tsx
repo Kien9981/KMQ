@@ -2,7 +2,7 @@
 // Một nốt cắm được nhiều dây: 1 hộp nối ra 2 hộp = rẽ nhánh; 2 hộp nối vào 1 hộp = 2 việc chạy song song.
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Animated, Easing, PanResponder, Pressable, ScrollView, Text, View } from "react-native";
-import { agentColor, childrenOf, isCheck, KINDS, makesCycle, outputsOf, parentsOf, type Lab, type LabStep, type StepHeat, type StepKind } from "../shared/lab";
+import { agentColor, childrenOf, droppedIds, goalOf, goalState, KINDS, makesCycle, newBox, parentsOf, stageOf, verName, virtualEdges, WHO, type GateResult, type Lab, type LabStep, type StepKind } from "../shared/lab";
 import { tint, type Styles } from "./styles";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { IconButton } from "./ui";
@@ -18,7 +18,7 @@ export const LIVE = "#22D3EE";
 const GUIDE_C = "#F472B6";
 /** Khoảng hút vào đường gióng (px màn hình). */
 const GUIDE_TOL = 6;
-import { H, hOf, RV, straighten, W, wOf } from "./layout";
+import { H, hOf, straighten, W, wOf } from "./layout";
 const PORT = 14;
 const SNAP = 10;
 /** Chiều cao khung nhìn canvas mặc định; kéo thanh dưới canvas để đổi, nhớ cho lần sau. */
@@ -77,34 +77,11 @@ export interface LiveView {
 }
 
 export const uid = () => Math.random().toString(36).slice(2, 10);
-export const newStep = (x: number, y: number, patch: Partial<LabStep> = {}): LabStep => ({
-  id: uid(),
-  kind: "step",
-  x,
-  y,
-  title: "Bước mới",
-  agent: "Claude",
-  tools: [],
-  mode: "fixed",
-  how: "",
-  retries: 0,
-  review: false,
-  min: 7,
-  ...patch,
-});
-
-/** Hộp kiểm mới: tên + số vòng sửa mặc định theo loại. */
-export const checkPatch = (kind: StepKind, agent = "Claude"): Partial<LabStep> =>
-  kind === "gate"
-    ? { kind, title: "Cổng kiểm", retries: 2, agent }
-    : kind === "judge"
-      ? { kind, title: "Chấm điểm", retries: 2, agent: agent === "Codex" ? "Claude" : "Codex" }
-      : { kind, title: "Bạn duyệt", agent: "Bạn" };
-
-export interface HeatView {
-  color: string;
-  text: string;
-}
+/** Hộp mới tại (x, y); patch.kind chọn loại (mặc định 🧪). */
+export const newStep = (x: number, y: number, patch: Partial<LabStep> = {}): LabStep => {
+  const kind: StepKind = patch.kind ?? "try";
+  return { ...newBox(uid(), kind, KINDS[kind].label, x, y), ...patch };
+};
 
 function Line({ x1, y1, x2, y2, color, w = 2 }: { x1: number; y1: number; x2: number; y2: number; color: string; w?: number }) {
   // Nối dài thêm nửa nét mỗi đầu để các đoạn cong liền mạch, không hở khớp.
@@ -156,19 +133,18 @@ type Side = "l" | "r" | "t" | "b";
 const NORMAL: Record<Side, Vec> = { l: [-1, 0], r: [1, 0], t: [0, -1], b: [0, 1] };
 
 /** Dây kiểu node editor Blender: cong mượt (nhiều đoạn, đầu tròn), màu chuyển dần từ nốt ra sang nốt vào, viền tối cho nổi trên nền. */
-function Wire({ x1, y1, x2, y2, n1, n2, k, color, color2, outline, arrow, w = 2 }: WireGeo & { color: string; color2?: string; outline?: string; arrow?: boolean; w?: number }) {
+function Wire({ x1, y1, x2, y2, n1, n2, k, color, color2, outline, arrow, dash, w = 2 }: WireGeo & { color: string; color2?: string; outline?: string; arrow?: boolean; dash?: boolean; w?: number }) {
   const f = bez(x1, y1, x2, y2, n1, n2, k);
   const n = Math.min(56, Math.max(14, Math.round((Math.abs(x2 - x1) + Math.abs(y2 - y1)) / 9)));
   const pts = Array.from({ length: n + 1 }, (_, i) => f(i / n));
-  const seg = pts.slice(1);
+  // Nét đứt: bỏ đoạn lẻ (dây tự vẽ theo A/B của ⚖️).
+  const seg = dash ? pts.slice(1).map((p, i) => (i % 2 ? null : p)) : pts.slice(1);
   return (
     <>
       {outline
-        ? seg.map((p, i) => <Line key={`o${i}`} x1={pts[i].x} y1={pts[i].y} x2={p.x} y2={p.y} color={outline} w={w + 2.5} />)
+        ? seg.map((p, i) => (p ? <Line key={`o${i}`} x1={pts[i].x} y1={pts[i].y} x2={p.x} y2={p.y} color={outline} w={w + 2.5} /> : null))
         : null}
-      {seg.map((p, i) => (
-        <Line key={i} x1={pts[i].x} y1={pts[i].y} x2={p.x} y2={p.y} color={color2 ? mixHex(color, color2, (i + 0.5) / n) : color} w={w} />
-      ))}
+      {seg.map((p, i) => (p ? <Line key={i} x1={pts[i].x} y1={pts[i].y} x2={p.x} y2={p.y} color={color2 ? mixHex(color, color2, (i + 0.5) / n) : color} w={w} /> : null))}
       {arrow ? <Arrow pts={pts} color={color2 ?? color} outline={outline} w={w} /> : null}
     </>
   );
@@ -364,177 +340,138 @@ function Hex({ w, h, inset, color }: { w: number; h: number; inset: number; colo
   );
 }
 
-/** Hình riêng để nhận ra ngay: 🚦 cổng kiểm = lục giác; 👤 người duyệt = nút tròn nhỏ. */
-function ShapeCard({
-  step,
-  heat,
-  selected,
-  target,
-  bottleneck,
-  hovered,
-  candidate,
-  live,
-  body,
-  s,
-}: {
-  step: LabStep;
-  heat: HeatView;
-  selected: boolean;
-  target: boolean;
-  bottleneck: boolean;
-  hovered?: boolean;
-  candidate?: boolean;
-  live?: boolean;
-  body: string;
-  s: Styles;
-}) {
+/** 🚦 kiểm máy: lục giác để nhận ra ngay. */
+function HexCard({ step, gate, selected, target, hovered, candidate, live, body, s }: { step: LabStep; gate?: GateResult; selected: boolean; target: boolean; hovered?: boolean; candidate?: boolean; live?: boolean; body: string; s: Styles }) {
   const k = KINDS[step.kind];
   const kc = k.color;
   const edge = live ? LIVE : target || candidate ? COLOR : selected ? s.c.foreground : hovered ? mixHex(kc, "#ffffff", 0.25) : kc;
   const bw = live ? 3 : selected || target ? 2.5 : 1.75;
-  const fill = target ? mixHex(body, COLOR, 0.25) : live ? body : mixHex(body, kc, 0.12);
-  const status = [step.retries && step.kind === "gate" ? `trượt→sửa ≤${step.retries}` : "", heat.text].filter(Boolean).join(" · ");
-  if (step.kind === "gate") {
-    const pad = H * 0.36 + 2;
-    return (
-      <View style={{ width: W, height: H }}>
-        <Hex w={W} h={H} inset={0} color={edge} />
-        <Hex w={W} h={H} inset={bw} color={fill} />
-        <View pointerEvents="none" style={{ position: "absolute", left: pad, right: pad, top: 0, bottom: 0, justifyContent: "center", alignItems: "center", gap: 2 }}>
-          <Text style={{ color: s.c.foreground, fontSize: 11.5, fontWeight: "700" }} numberOfLines={1}>
-            {k.icon} {step.title}
-            {bottleneck ? " 🔥" : ""}
-          </Text>
-          <Text style={{ color: kc, fontSize: 9.5, fontWeight: "700" }} numberOfLines={1}>
-            {k.label}
-            {step.tools.length ? ` · ${step.tools.join(", ")}` : ""}
-          </Text>
-          {status ? (
-            <Text style={{ color: heat.color, fontSize: 9.5, fontWeight: "600" }} numberOfLines={1}>
-              {status}
-            </Text>
-          ) : null}
-        </View>
-      </View>
-    );
-  }
-  // Người duyệt: chỉ một nút tròn màu với icon; tên hiện khi rê chuột, thông tin đầy đủ khi bấm.
+  const fill = target ? mixHex(body, COLOR, 0.25) : mixHex(body, kc, 0.12);
+  const pad = H * 0.36 + 2;
+  const res = step.pend ? "✏️ đề xuất đổi · chờ bạn" : gate ? (gate.passed ? "✓ qua lần gần nhất" : "✗ trượt lần gần nhất") : step.command.trim() ? "chưa chạy" : "chưa có lệnh";
   return (
-    <View style={{ width: RV, height: RV }}>
-      <View
-        style={{
-          width: RV,
-          height: RV,
-          borderRadius: RV / 2,
-          backgroundColor: live ? LIVE : target ? COLOR : kc,
-          borderWidth: selected || target || candidate || live ? 3 : 0,
-          borderStyle: candidate && !target ? "dashed" : "solid",
-          borderColor: selected ? s.c.foreground : COLOR,
-          alignItems: "center",
-          justifyContent: "center",
-          shadowColor: kc,
-          shadowOpacity: hovered ? 0.6 : 0,
-          shadowRadius: 10,
-        }}
-      >
-        <Icon name="UserCheck" size={20} color="#ffffff" />
+    <View style={{ width: W, height: H }}>
+      <Hex w={W} h={H} inset={0} color={edge} />
+      <Hex w={W} h={H} inset={bw} color={fill} />
+      <View pointerEvents="none" style={{ position: "absolute", left: pad, right: pad, top: 0, bottom: 0, justifyContent: "center", alignItems: "center", gap: 2 }}>
+        <Text style={{ color: s.c.foreground, fontSize: 11.5, fontWeight: "700" }} numberOfLines={1}>
+          {k.icon} {step.title}
+        </Text>
+        <Text style={{ color: kc, fontSize: 9.5, fontWeight: "700" }} numberOfLines={1}>
+          {k.label}
+        </Text>
+        <Text style={{ color: gate ? (gate.passed ? "#10B981" : "#EF4444") : s.c.foregroundMuted, fontSize: 9.5, fontWeight: "600" }} numberOfLines={1}>
+          {res}
+        </Text>
       </View>
-      {bottleneck ? <Text style={{ position: "absolute", right: -6, top: -8, fontSize: 12 }}>🔥</Text> : null}
-      {hovered || selected ? (
-        <View pointerEvents="none" style={{ position: "absolute", top: RV + 4, left: RV / 2 - 90, width: 180, alignItems: "center" }}>
-          <Text style={{ color: s.c.foreground, fontSize: 11, fontWeight: "600", backgroundColor: s.c.surface2, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 5, overflow: "hidden" }} numberOfLines={1}>
-            👤 {step.title}
-            {heat.text ? ` · ${heat.text}` : ""}
-          </Text>
-        </View>
-      ) : null}
     </View>
   );
 }
 
-/** Màu "loại" của hộp: dùng cho thanh tiêu đề, nốt và dây (như màu socket của Blender). */
+const TRY_STATUS: Record<LabStep["status"], { text: string; color: string }> = {
+  "": { text: "chưa làm", color: "#94A3B8" },
+  doing: { text: "▶ đang làm", color: LIVE },
+  done: { text: "✓ xong", color: "#10B981" },
+  fail: { text: "✗ không làm được", color: "#EF4444" },
+  wait: { text: "⏸ chờ người", color: "#F43F5E" },
+};
+
+/** Dòng trạng thái ngắn của một hộp trên canvas. */
+function statusLine(step: LabStep, lab: Lab, badge?: GateResult, dropped?: boolean): { text: string; color: string } {
+  const name = (id: string, v = 0) => verName(lab, id, v, 16);
+  if (step.pend) return { text: "✏️ chat đề xuất đổi · chờ bạn duyệt", color: "#F59E0B" };
+  switch (step.kind) {
+    case "goal": {
+      const st = goalState(lab, step.id);
+      if (st === "locked") return { text: "🔒 đã chốt", color: KINDS.lock.color };
+      if (st === "stuck") return { text: "⛔ tắc", color: KINDS.stuck.color };
+      const n = stageOf(lab, step.id).filter((x) => x.kind === "try").length;
+      return { text: n ? `đang thử ${n}/${step.limit} cách` : "chưa có cách thử", color: "#F59E0B" };
+    }
+    case "try": {
+      if (dropped) return { text: `✗ đã loại${step.versions.length > 1 ? ` · ${step.versions.length} bản` : ""}`, color: "#94A3B8" };
+      const parts = [TRY_STATUS[step.status].text, step.versions.length > 1 ? `v${step.versions.length}` : "", badge ? `🚦${badge.passed ? "✓" : "✗"}` : "", step.cost];
+      return { text: parts.filter(Boolean).join(" · "), color: badge && !badge.passed ? "#EF4444" : TRY_STATUS[step.status].color };
+    }
+    case "compare": {
+      const r = step.rounds.length ? `vòng ${step.rounds.length + 1} · ` : "";
+      if (step.pick) return { text: `${r}Bạn chọn ${step.pick === "tie" ? "ngang nhau" : `${step.pick.toUpperCase()} · ${name(step[step.pick], step.pick === "a" ? step.av : step.bv)}`}`, color: "#10B981" };
+      if (step.aiPick) return { text: `${r}AI gợi ý ${step.aiPick === "tie" ? "ngang" : step.aiPick.toUpperCase()} · chờ bạn bấm`, color: "#F59E0B" };
+      return { text: step.a && step.b ? `${r}${name(step.a, step.av)} vs ${name(step.b, step.bv)}` : "chưa chọn 2 bản", color: "#94A3B8" };
+    }
+    case "lock":
+      return step.state === "locked" ? { text: `🔒 đã chốt${step.from ? ` · ${name(step.from, step.fromV)}` : ""}`, color: KINDS.lock.color } : { text: step.state === "proposed" ? "đề xuất chốt · chờ bạn" : "chưa có bản chốt", color: "#F59E0B" };
+    case "stuck":
+      return { text: step.note.split("\n")[0] || "hết hạn mức", color: KINDS.stuck.color };
+    default:
+      return { text: "", color: "#94A3B8" };
+  }
+}
+
+/** Màu "loại" của hộp: thanh tiêu đề, nốt và dây. */
 export function kindColor(st: LabStep): string {
-  return st.kind === "output" ? OUT : st.kind === "input" ? IN : isCheck(st.kind) ? KINDS[st.kind].color : COLOR;
+  return KINDS[st.kind].color;
 }
 
 /** Hộp kiểu node Blender: thanh tiêu đề màu theo loại, thân tối, viền sáng khi chọn. */
 function BoxCard({
   step,
   lab,
-  heat,
+  gate,
   selected,
   target,
-  bottleneck,
   hovered,
   candidate,
   live,
+  badge,
+  dropped,
   s,
 }: {
-  /** Bước đang làm: thanh tiêu đề và thân nhuộm màu sáng. */
-  live?: boolean;
   step: LabStep;
   lab: Lab;
-  heat: HeatView;
+  gate?: GateResult;
+  /** 🧪: lần 🚦 gần nhất kiểm hộp này. */
+  badge?: GateResult;
+  dropped?: boolean;
   selected: boolean;
   target: boolean;
-  bottleneck: boolean;
-  /** Chuột đang lướt qua: viền rõ hơn để biết bấm/kéo được. */
   hovered?: boolean;
-  /** Đang kéo dây và hộp này nhận được dây: viền nét đứt gợi ý chỗ thả. */
   candidate?: boolean;
+  live?: boolean;
   s: Styles;
 }) {
   const kind = step.kind;
-  const check = isCheck(kind);
   const k = KINDS[kind];
   const kc = kindColor(step);
   const body = live ? mixHex(mixHex(s.c.surface1, "#000000", 0.08), LIVE, 0.2) : mixHex(s.c.surface1, "#000000", 0.08);
-  // Hộp việc thường: tiêu đề dịu (chỉ ánh màu), để hộp kiểm/đầu vào/đầu ra và bước đang làm nổi hơn.
-  const head = live ? LIVE : kind === "step" ? mixHex(kc, body, 0.8) : mixHex(kc, body, 0.45);
-  if (kind === "gate" || kind === "review") return <ShapeCard step={step} heat={heat} selected={selected} target={target} bottleneck={bottleneck} hovered={hovered} candidate={candidate} live={live} body={body} s={s} />;
+  if (kind === "check") return <HexCard step={step} gate={gate} selected={selected} target={target} hovered={hovered} candidate={candidate} live={live} body={body} s={s} />;
+  const locked = (kind === "lock" && step.state === "locked") || (kind === "goal" && goalState(lab, step.id) === "locked");
+  const head = live ? LIVE : kind === "try" ? mixHex(kc, body, 0.7) : mixHex(kc, body, locked ? 0.2 : 0.45);
   const headText = live ? "#06202A" : s.c.foreground;
-  const border = live ? LIVE : target ? COLOR : selected ? s.c.foreground : candidate ? COLOR : hovered ? mixHex(s.c.foregroundMuted, body, 0.3) : mixHex("#000000", body, 0.35);
-  const status =
-    kind === "input"
-      ? lab.input
-        ? "Ảnh concept + mục tiêu"
-        : "Chỉ có ý tưởng (chưa có concept)"
-      : kind === "output"
-        ? `1 kết quả thử${heat.text ? ` · ${heat.text}` : ""}`
-        : [step.mode === "free" && kind === "step" ? "tự do" : "", step.retries ? (check ? `trượt→sửa ≤${step.retries}` : `↻${step.retries}`) : "", step.review ? "👤 duyệt" : "", heat.text].filter(Boolean).join(" · ");
+  const border = live ? LIVE : target ? COLOR : selected ? s.c.foreground : candidate ? COLOR : hovered ? mixHex(s.c.foregroundMuted, body, 0.3) : locked ? kc : mixHex("#000000", body, 0.35);
+  const st = statusLine(step, lab, badge, dropped);
   return (
     <View
       style={{
         width: W,
         height: H,
-        borderRadius: 7,
-        borderWidth: live ? 2.5 : selected || target ? 2 : 1,
-        borderStyle: candidate && !target ? "dashed" : "solid",
+        borderRadius: kind === "goal" ? 14 : 7,
+        borderWidth: live ? 2.5 : selected || target || locked ? 2 : 1,
+        borderStyle: candidate && !target ? "dashed" : kind === "lock" && step.state !== "locked" ? "dashed" : "solid",
         borderColor: border,
         backgroundColor: target ? mixHex(body, COLOR, 0.25) : body,
         overflow: "hidden",
       }}
     >
-      {/* Thanh tiêu đề */}
       <View style={{ height: 22, flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 7, backgroundColor: head }}>
-        <Icon name={live ? "Play" : "ChevronDown"} size={11} color={headText} />
-        <Text style={{ color: headText, fontSize: 11.5, fontWeight: live ? "800" : kind === "step" ? "500" : "600", flex: 1 }} numberOfLines={1}>
-          {kind === "step" ? "" : `${k.icon} `}
-          {step.title}
+        <Text style={{ color: headText, fontSize: 11.5, fontWeight: kind === "goal" || locked ? "800" : "600", flex: 1 }} numberOfLines={1}>
+          {k.icon} {kind === "goal" ? step.title : step.title}
         </Text>
-        {bottleneck ? <Text style={{ fontSize: 10 }}>🔥</Text> : null}
-        {kind !== "input" && kind !== "output" ? <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: heat.color }} /> : null}
       </View>
-      {/* Thân: dòng "ai làm / công cụ" và dòng trạng thái */}
       <View style={{ flex: 1, paddingHorizontal: 9, paddingVertical: 5, gap: 4, justifyContent: "center" }}>
-        {check ? (
-          <Text style={{ color: kc, fontSize: 10, fontWeight: "700" }} numberOfLines={1}>
-            {k.label}
-            {kind === "judge" ? ` · ${step.agent} chấm · ≥${step.min}đ` : kind === "gate" && step.tools.length ? ` · ${step.tools.join(", ")}` : ""}
-          </Text>
-        ) : kind === "step" ? (
+        {kind === "try" ? (
           <View style={{ flexDirection: "row", gap: 3, flexWrap: "nowrap", overflow: "hidden" }}>
-            <Tag text={step.agent === "Bạn" ? "Bạn" : step.agent} dot={agentColor(step.agent)} s={s} />
+            <Tag text={step.who === "ai" ? `🤖 ${step.agent}` : step.who === "both" ? `🤝 ${step.agent} + người` : `${WHO.human.icon} Người`} dot={agentColor(step.who === "human" ? "Bạn" : step.agent)} s={s} />
             {step.tools.slice(0, 2).map((t) => (
               <Tag key={t} text={t} tool s={s} />
             ))}
@@ -542,11 +479,11 @@ function BoxCard({
           </View>
         ) : (
           <Text style={{ color: kc, fontSize: 10, fontWeight: "700" }} numberOfLines={1}>
-            {kind === "output" ? "Đầu ra" : "Đầu vào"}
+            {kind === "goal" ? (step.done.split("\n").find((l) => l.trim())?.trim() ? `đạt khi: ${step.done.split("\n").find((l) => l.trim())!.trim()}` : "Mục tiêu") : k.label}
           </Text>
         )}
-        <Text style={{ color: kind === "step" || check ? heat.color : s.c.foregroundMuted, fontSize: 10, fontWeight: "600" }} numberOfLines={1}>
-          {status || " "}
+        <Text style={{ color: st.color, fontSize: 10, fontWeight: "600" }} numberOfLines={1}>
+          {st.text || " "}
         </Text>
       </View>
     </View>
@@ -589,7 +526,7 @@ function Box({
           shadowOpacity: lifted ? 0.35 : 0,
           shadowRadius: lifted ? 18 : 0,
           shadowOffset: { width: 0, height: lifted ? 10 : 0 },
-          borderRadius: step.kind === "review" ? RV / 2 : 7,
+          borderRadius: 7,
         } as object
       }
     >
@@ -821,36 +758,31 @@ function Grip({ dir, onStart, onDrag, onDone, s, style }: { dir: "row" | "col"; 
 
 export function GraphEditor({
   lab,
-  heat,
-  heatOf,
   selected,
-  bottleneck,
-  picked,
   onSelect,
-  onPick,
   onChange,
-  progress,
-  onProgress,
   inspector,
+  gates,
   s,
 }: {
-  /** Đánh dấu tay tiến độ: bước đang làm / xong / bỏ đánh dấu. */
-  onProgress?(step: string | null, status: "doing" | "done" | "clear" | "reset"): void;
-  /** Tiến độ lượt đang chạy: hộp đang làm sáng lên, dây đã đi qua tô màu. */
-  progress?: LiveView;
   /** Bảng thông tin hộp đang chọn: cột bên phải (khung rộng) hoặc nổi đè bên phải canvas (khung hẹp). */
   inspector?: React.ReactNode;
   lab: Lab;
-  heat: Record<string, StepHeat>;
-  heatOf(h: StepHeat | undefined): HeatView;
+  /** stepId → các lần chạy 🚦 (mới nhất trước). */
+  gates?: Record<string, GateResult[]>;
   selected: string | null;
-  bottleneck: string | null;
-  picked: Set<string>;
   onSelect(id: string | null): void;
-  onPick(id: string): void;
   onChange(l: Lab, now?: boolean): void;
   s: Styles;
 }) {
+  // Tiến độ: hộp 🧪 đang làm sáng lên, hộp đã xong có dấu ✓, dây dẫn vào hộp đang làm sáng theo.
+  const progress: LiveView = useMemo(() => {
+    const current = new Map(lab.steps.filter((x) => x.status === "doing").map((x) => [x.id, "AI"] as [string, string]));
+    const done = new Set(lab.steps.filter((x) => x.status === "done" || (x.kind === "lock" && x.state === "locked")).map((x) => x.id));
+    const edges = new Map<string, "done" | "active">();
+    for (const e of lab.edges) if (current.has(e.to)) edges.set(`${e.from}>${e.to}`, "active");
+    return { current, done, edges };
+  }, [lab]);
   const [move, setMove] = useState<{ ids: Set<string>; dx: number; dy: number } | null>(null);
   const [wire, setWire] = useState<{ id: string; side: "out" | "in"; x: number; y: number } | null>(null);
   /** Dây đang chọn, nhận theo "from>to" (không theo vị trí trong mảng, vì mảng đổi khi thêm/xoá dây). */
@@ -969,6 +901,17 @@ export function GraphEditor({
   const liveOn = !!progress && (progress.current.size > 0 || progress.edges.size > 0);
   /** Chế độ tập trung: có bước đang làm thì làm tối các hộp khác (tắt được). */
   const [focusOn, setFocusOn] = useState(true);
+  /** Nhánh đã loại: mờ đi; bật thì ẩn hẳn. */
+  const dropped = useMemo(() => droppedIds(lab), [lab]);
+  const [hideDropped, setHideDropped] = useState(false);
+  const hidden = (id: string) => hideDropped && dropped.has(id);
+  const vEdges = useMemo(() => virtualEdges(lab), [lab]);
+  /** 🧪 → lần 🚦 mới nhất kiểm nó (huy hiệu). */
+  const badges = useMemo(() => {
+    const m = new Map<string, GateResult>();
+    for (const rs of Object.values(gates ?? {})) for (const r of rs) if (r.box && (!m.has(r.box) || m.get(r.box)!.at < r.at)) m.set(r.box, r);
+    return m;
+  }, [gates]);
   const focus = focusOn && !!progress && progress.current.size > 0;
   /** Độ sáng của một hộp khi đang tập trung: đang làm 1, đã xong vừa, còn lại tối; chọn/rê chuột thì sáng lên để vẫn sửa được. */
   const dimOf = (id: string) => {
@@ -1113,8 +1056,7 @@ export function GraphEditor({
 
   const hitBox = (x: number, y: number, not: string) => steps.find((q) => q.id !== not && x >= q.x - 16 && x <= q.x + wOf(q) + 16 && y >= q.y - 16 && y <= q.y + hOf(q) + 16);
   /** Dây hợp lệ: không từ đầu ra, không vào đầu vào, không trùng, không tạo vòng. */
-  const canWire = (from: LabStep, to: LabStep) =>
-    from.kind !== "output" && to.kind !== "input" && !lab.edges.some((e) => e.from === from.id && e.to === to.id) && !makesCycle(lab, from.id, to.id);
+  const canWire = (from: LabStep, to: LabStep) => !lab.edges.some((e) => e.from === from.id && e.to === to.id) && !makesCycle(lab, from.id, to.id);
   const wireTarget = (() => {
     if (!wire) return null;
     const me = byId.get(wire.id);
@@ -1128,17 +1070,20 @@ export function GraphEditor({
     onChange({ ...lab, edges: [...lab.edges, { from, to }] }, true);
   };
   const addAfter = (from: LabStep | null, patch: Partial<LabStep>) => {
-    const base = from ?? steps.find((x) => x.kind === "input");
+    const base = from ?? steps.find((x) => x.kind === "goal") ?? steps[0];
     let x = base ? base.x + wOf(base) + 50 : 40;
     let y = base ? base.y : 40;
     while (steps.some((q) => Math.abs(q.x - x) < W && Math.abs(q.y - y) < H)) y += H + 24;
     const n = newStep(Math.round(x / SNAP) * SNAP, Math.round(y / SNAP) * SNAP, patch);
-    onChange({ ...lab, steps: [...lab.steps, n], edges: from && from.kind !== "output" ? [...lab.edges, { from: from.id, to: n.id }] : lab.edges }, true);
+    // ⚖️ sau 🧪: 🧪 thành bản A (dây tự vẽ), không lưu dây.
+    const ab = from?.kind === "try" && n.kind === "compare";
+    if (ab) n.a = from!.id;
+    onChange({ ...lab, steps: [...lab.steps, n], edges: from && !ab ? [...lab.edges, { from: from.id, to: n.id }] : lab.edges }, true);
     onSelect(n.id);
   };
   /** Chèn hộp ngay sau `from`: các dây đi ra của `from` chuyển sang đi ra từ hộp mới, các hộp sau dịch phải. */
   const insertAfter = (from: LabStep, patch: Partial<LabStep>) => {
-    const n = newStep(from.x + wOf(from) + 50, from.y + (hOf(from) - hOf({ kind: patch.kind ?? "step" })) / 2, patch);
+    const n = newStep(from.x + wOf(from) + 50, from.y, patch);
     const kids = new Set(childrenOf(lab, from.id));
     // Dịch mọi hộp phía sau sang phải cho có chỗ.
     const after = new Set<string>();
@@ -1157,7 +1102,7 @@ export function GraphEditor({
   const removeMany = (ids: Set<string>) => {
     const l = live.current.lab;
     // Hộp đầu vào không xoá được.
-    const del = new Set([...ids].filter((id) => l.steps.find((x) => x.id === id)?.kind !== "input"));
+    const del = new Set(ids);
     if (!del.size) return;
     onChange({ ...l, steps: l.steps.filter((x) => !del.has(x.id)), edges: l.edges.filter((e) => !del.has(e.from) && !del.has(e.to)) }, true);
     setMulti(new Set());
@@ -1335,7 +1280,7 @@ export function GraphEditor({
     };
     const cols = new Map<number, LabStep[]>();
     for (const st of [...lab.steps].sort((a, b) => a.y - b.y)) {
-      const k = st.kind === "input" ? 0 : Math.max(1, d(st.id));
+      const k = d(st.id);
       cols.set(k, [...(cols.get(k) ?? []), st]);
     }
     const tallest = Math.max(...[...cols.values()].map((c) => c.length));
@@ -1370,7 +1315,10 @@ export function GraphEditor({
   };
 
   const sel = selected ? byId.get(selected) : undefined;
-  const outPatch = (): Partial<LabStep> => ({ kind: "output", title: `Kết quả ${outputsOf(lab.steps).length + 1}` });
+  /** Hộp thường thêm sau một hộp: sau 🎯 là 🧪, sau 🧪 là 🚦/⚖️, sau ⚖️ là 🔒, sau 🔒 là 🎯 chặng mới. */
+  const nextKinds = (k: StepKind): StepKind[] => (k === "goal" ? ["try", "check", "stuck"] : k === "try" ? ["compare", "lock"] : k === "check" ? ["compare", "lock"] : k === "compare" ? ["lock", "stuck"] : k === "lock" ? ["goal"] : ["goal", "try"]);
+  const KIND_ICON: Record<StepKind, string> = { goal: "Target", try: "FlaskConical", check: "ShieldCheck", compare: "Scale", lock: "Lock", stuck: "OctagonX" };
+  const ALL_KINDS: StepKind[] = ["goal", "try", "check", "compare", "lock", "stuck"];
   /** Thêm hộp ngay tại chỗ bấm chuột phải (toạ độ canvas). */
   const addAt = (x: number, y: number, patch: Partial<LabStep>) => {
     const n = newStep(Math.round((x - wOf({ kind: patch.kind ?? "step" }) / 2) / SNAP) * SNAP, Math.round((y - hOf({ kind: patch.kind ?? "step" }) / 2) / SNAP) * SNAP, patch);
@@ -1387,35 +1335,15 @@ export function GraphEditor({
     if (box && multi.size > 1 && multi.has(box.id)) {
       it.push({ icon: "Trash2", text: `Xoá ${multi.size} hộp đang chọn`, run: () => removeMany(multi), tone: "danger", key: "Delete" });
     } else if (box) {
-      if (box.kind !== "output") {
-        it.push({ icon: "ArrowRight", text: "Thêm hộp việc nối sau", run: () => addAfter(box, {}) });
-        it.push({ icon: "ShieldCheck", text: "Chèn 🚦 cổng kiểm ngay sau", run: () => insertAfter(box, checkPatch("gate", box.agent)), tone: KINDS.gate.color });
-        it.push({ icon: "Scale", text: "Chèn ⚖️ chấm điểm ngay sau", run: () => insertAfter(box, checkPatch("judge", box.agent)), tone: KINDS.judge.color });
-        it.push({ icon: "UserCheck", text: "Chèn 👤 người duyệt ngay sau", run: () => insertAfter(box, checkPatch("review")), tone: KINDS.review.color });
-        it.push({ icon: "Target", text: "Thêm hộp đầu ra nối sau", run: () => addAfter(box, outPatch()), tone: OUT });
-      }
-      if (box.kind !== "input" && onProgress) {
-        const isCur = !!progress?.current.has(box.id);
-        const isDone = !!progress?.done.has(box.id);
-        // Tiến độ do chat tự báo; ở đây chỉ để sửa khi chat báo nhầm.
-        if (isCur || isDone) {
-          it.push({ icon: "CircleSlash", text: "Bỏ đánh dấu tiến độ bước này", run: () => onProgress(box.id, "clear") });
-          it.push(null);
-        }
-      }
-      if (box.kind !== "input") {
-        it.push({ icon: "Copy", text: "Nhân bản (cách làm song song)", run: () => duplicate(box) });
-        it.push({ icon: "Trash2", text: "Xoá hộp", run: () => remove(box.id), tone: "danger", key: "Delete" });
-      }
+      for (const k of nextKinds(box.kind)) it.push({ icon: KIND_ICON[k], text: `Thêm ${KINDS[k].icon} ${KINDS[k].label} nối sau`, run: () => addAfter(box, { kind: k }), tone: KINDS[k].color });
+      for (const k of (["check", "compare"] as StepKind[]).filter((k) => box.kind !== k)) it.push({ icon: "ArrowRightToLine", text: `Chèn ${KINDS[k].icon} ${KINDS[k].label} vào giữa (sau hộp này)`, run: () => insertAfter(box, { kind: k }), tone: KINDS[k].color });
+      it.push(null);
+      it.push({ icon: "Copy", text: "Nhân bản (thêm một cách song song)", run: () => duplicate(box) });
+      it.push({ icon: "Trash2", text: "Xoá hộp", run: () => remove(box.id), tone: "danger", key: "Delete" });
     } else {
-      it.push({ icon: "Plus", text: "Thêm hộp việc ở đây", run: () => addAt(menu.cx, menu.cy, {}), tone: COLOR });
-      it.push({ icon: "ShieldCheck", text: "Thêm 🚦 cổng kiểm ở đây", run: () => addAt(menu.cx, menu.cy, checkPatch("gate")), tone: KINDS.gate.color });
-      it.push({ icon: "Scale", text: "Thêm ⚖️ chấm điểm ở đây", run: () => addAt(menu.cx, menu.cy, checkPatch("judge")), tone: KINDS.judge.color });
-      it.push({ icon: "UserCheck", text: "Thêm 👤 người duyệt ở đây", run: () => addAt(menu.cx, menu.cy, checkPatch("review")), tone: KINDS.review.color });
-      it.push({ icon: "Target", text: "Thêm hộp đầu ra ở đây", run: () => addAt(menu.cx, menu.cy, outPatch()), tone: OUT });
+      for (const k of ALL_KINDS) it.push({ icon: KIND_ICON[k], text: `Thêm ${KINDS[k].icon} ${KINDS[k].label} ở đây`, run: () => addAt(menu.cx, menu.cy, { kind: k }), tone: KINDS[k].color });
       it.push(null);
       it.push({ icon: "LayoutGrid", text: "Làm thẳng dây (giữ bố cục)", run: arrange });
-      if (onProgress && progress && (progress.current.size || progress.done.size > 1)) it.push({ icon: "RotateCcw", text: "Xoá đánh dấu tiến độ", run: () => onProgress(null, "reset") });
       if (multi.size > 1) it.push({ icon: "Trash2", text: `Xoá ${multi.size} hộp đang chọn`, run: () => removeMany(multi), tone: "danger", key: "Delete" });
     }
     it.push(null);
@@ -1443,10 +1371,9 @@ export function GraphEditor({
   };
   const tools: [string, string, () => void, string?][] = sel
     ? [
-        ...(sel.kind !== "output" ? ([["ArrowRight", "Thêm hộp việc nối sau hộp này", () => addAfter(sel, {})]] as [string, string, () => void][]) : []),
-        ...(sel.kind !== "output" ? ([["Target", "Thêm hộp đầu ra nối sau hộp này", () => addAfter(sel, { kind: "output", title: `Kết quả ${outputsOf(lab.steps).length + 1}` })]] as [string, string, () => void][]) : []),
-        ...(sel.kind !== "input" ? ([["Copy", "Nhân bản hộp (nối cùng đầu vào, thành cách làm song song)", () => duplicate(sel)]] as [string, string, () => void][]) : []),
-        ...(sel.kind !== "input" ? ([["Trash2", "Xoá hộp và các dây của nó", () => remove(sel.id), "danger"]] as [string, string, () => void, string][]) : []),
+        ...nextKinds(sel.kind).slice(0, 2).map((k) => [KIND_ICON[k], `Thêm ${KINDS[k].icon} ${KINDS[k].label} nối sau hộp này`, () => addAfter(sel, { kind: k })] as [string, string, () => void]),
+        ["Copy", "Nhân bản hộp (thêm một cách song song)", () => duplicate(sel)],
+        ["Trash2", "Xoá hộp và các dây của nó", () => remove(sel.id), "danger"],
       ]
     : [];
 
@@ -1460,8 +1387,9 @@ export function GraphEditor({
     <View style={{ gap: 6 }} onLayout={(e) => setBoxW(e.nativeEvent.layout.width)}>
       {win ? null : (
         <View style={[s.row, { flexWrap: "wrap", gap: 6 }]}>
-          <IconButton icon="Plus" text="Hộp việc" label="Thêm hộp việc (nối sau hộp đang chọn nếu có)" tone={COLOR} onPress={() => addAfter(sel && sel.kind !== "output" ? sel : null, {})} s={s} />
-          <IconButton icon="Target" text="Hộp đầu ra" label="Thêm hộp đầu ra: mỗi hộp là một kết quả sẽ chạy thử" tone={OUT} onPress={() => addAfter(sel && sel.kind !== "output" ? sel : null, outPatch())} s={s} />
+          {(["goal", "try", "check", "compare", "lock"] as StepKind[]).map((k) => (
+            <IconButton key={k} icon={KIND_ICON[k]} text={KINDS[k].label} label={`Thêm ${KINDS[k].label} (nối sau hộp đang chọn nếu có)`} tone={KINDS[k].color} onPress={() => addAfter(sel ?? null, { kind: k })} s={s} />
+          ))}
           <IconButton icon="LayoutGrid" text="Xếp gọn" label="Tự xếp các hộp theo thứ tự làm" onPress={arrange} s={s} />
         </View>
       )}
@@ -1523,6 +1451,7 @@ export function GraphEditor({
             {win ? (
               <View pointerEvents="box-none" style={{ position: "absolute", top: 8, right: dock === "overlay" ? sideW + 16 : 8, alignItems: "flex-end", gap: 6, zIndex: 42 }}>
                 <View style={{ flexDirection: "row", gap: 2, padding: 3, borderRadius: 9, backgroundColor: s.c.surface1, borderWidth: 1, borderColor: s.c.border }}>
+                  {dropped.size ? <ToolBtn icon={hideDropped ? "Eye" : "EyeOff"} label={`${hideDropped ? "Hiện" : "Ẩn"} ${dropped.size} cách thử đã loại`} on={hideDropped} onPress={() => setHideDropped((v) => !v)} s={s} /> : null}
                   <ToolBtn icon="LayoutGrid" label="Làm thẳng dây: giữ bố cục của bạn, chỉ căn thẳng hàng/cột (Ctrl+Z hoàn tác)" onPress={arrange} s={s} />
                   <ToolBtn icon="Maximize2" label="Vừa khung: thấy hết các hộp" onPress={() => fitView()} s={s} />
                   <ToolBtn icon="Palette" label="Màu nền" on={palette} onPress={() => setPalette((v) => !v)} s={s} />
@@ -1577,10 +1506,19 @@ export function GraphEditor({
           {/* Đường gióng khi kéo hộp thẳng hàng với hộp khác. */}
           {move && guides.gx != null ? <View pointerEvents="none" style={{ position: "absolute", left: guides.gx, top: 0, width: 1, height: h, backgroundColor: GUIDE_C }} /> : null}
           {move && guides.gy != null ? <View pointerEvents="none" style={{ position: "absolute", left: 0, top: guides.gy, width: w, height: 1, backgroundColor: GUIDE_C }} /> : null}
+          {vEdges.map((e) => {
+            const a = byId.get(e.from);
+            const b = byId.get(e.to);
+            if (!a || !b || hidden(a.id) || hidden(b.id)) return null;
+            const hl = chosen(a.id) || chosen(b.id) || hover === a.id || hover === b.id;
+            const k = dropped.has(a.id) ? 0.8 : hl ? 0.1 : 0.45;
+            // Dây A/B → ⚖️: tự vẽ theo hộp so, nét đứt, không chọn/xoá được (đổi A/B trong hộp ⚖️).
+            return <Wire key={`v${e.from}>${e.to}`} {...edgeGeo(a, b)} dash arrow color={mixHex(kindColor(a), bgc, k)} color2={mixHex(kindColor(b), bgc, k)} w={hl ? 2.5 : 2} />;
+          })}
           {lab.edges.map((e, i) => {
             const a = byId.get(e.from);
             const b = byId.get(e.to);
-            if (!a || !b) return null;
+            if (!a || !b || hidden(a.id) || hidden(b.id)) return null;
             const g = edgeGeo(a, b);
             const on = edgeSel === ek(e);
             const lv = progress?.edges.get(ek(e));
@@ -1597,13 +1535,13 @@ export function GraphEditor({
             if (lv === "done") return <Wire key={`w${i}`} {...g} color={mixHex(LIVE, bgc, 0.15)} outline={outline} arrow w={2.5} />;
             // Màu chuyển từ màu hộp nguồn sang màu hộp đích; dây nối với hộp đang chọn sáng hơn.
             const hl = chosen(a.id) || chosen(b.id) || hover === a.id || hover === b.id;
-            const k = focus ? (hl ? 0.45 : 0.82) : hl ? 0.05 : 0.38;
+            const k = focus ? (hl ? 0.45 : 0.82) : dropped.has(a.id) || dropped.has(b.id) ? 0.8 : hl ? 0.05 : 0.38;
             return <Wire key={`w${i}`} {...g} arrow color={mixHex(kindColor(a), bgc, k)} color2={mixHex(kindColor(b), bgc, k)} outline={outline} w={hl ? 2.5 : 2} />;
           })}
           {lab.edges.map((e, i) => {
             const a = byId.get(e.from);
             const b = byId.get(e.to);
-            if (!a || !b) return null;
+            if (!a || !b || hidden(a.id) || hidden(b.id)) return null;
             const { x: mx, y: my } = wireMid(edgeGeo(a, b));
             const on = edgeSel === ek(e);
             return on ? (
@@ -1630,13 +1568,12 @@ export function GraphEditor({
             );
           })}
           {drawn ? <Wire {...drawn} color={wireTarget ? COLOR : mixHex(COLOR, bgc, 0.35)} outline={mixHex("#000000", bgc, 0.25)} w={2.5} /> : null}
-          {steps.map((st) => {
+          {steps.filter((q) => !hidden(q.id)).map((st) => {
             const lifted = !!move?.ids.has(st.id);
             const cur = progress?.current.get(st.id);
-            const done = !!progress?.done.has(st.id) && st.kind !== "input";
+            const done = !!progress?.done.has(st.id);
             const me = wire ? byId.get(wire.id) : undefined;
             const cand = !!me && me.id !== st.id && (wire!.side === "out" ? canWire(me, st) : canWire(st, me));
-            const r = st.kind === "step" ? 10 : isCheck(st.kind) ? 4 : H / 2;
             return (
               <Box
                 key={st.id}
@@ -1682,7 +1619,7 @@ export function GraphEditor({
                     {/* Một vòng sáng tĩnh quanh bước đang làm. */}
                     <View
                       pointerEvents="none"
-                      style={{ position: "absolute", left: -6, top: -6, width: wOf(st) + 12, height: hOf(st) + 12, borderRadius: st.kind === "review" ? (RV + 12) / 2 : 11, borderWidth: 3, borderColor: LIVE, shadowColor: LIVE, shadowOpacity: 0.55, shadowRadius: 10 }}
+                      style={{ position: "absolute", left: -6, top: -6, width: wOf(st) + 12, height: hOf(st) + 12, borderRadius: 11, borderWidth: 3, borderColor: LIVE, shadowColor: LIVE, shadowOpacity: 0.55, shadowRadius: 10 }}
                     />
                     <View pointerEvents="none" style={{ position: "absolute", left: 10, top: -22, flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 9, backgroundColor: LIVE }}>
                       <Text style={{ color: "#0B1220", fontSize: 10.5, fontWeight: "800" }} numberOfLines={1}>
@@ -1691,14 +1628,15 @@ export function GraphEditor({
                     </View>
                   </>
                 ) : null}
-                <View style={{ opacity: wire && !cand && wire.id !== st.id ? 0.45 : dimOf(st.id), filter: focus && !cur && dimOf(st.id) < 0.7 ? "grayscale(0.85)" : undefined } as object}>
+                <View style={{ opacity: wire && !cand && wire.id !== st.id ? 0.45 : dimOf(st.id) * (dropped.has(st.id) && !chosen(st.id) && hover !== st.id ? 0.45 : 1), filter: (focus && !cur && dimOf(st.id) < 0.7) || dropped.has(st.id) ? "grayscale(0.85)" : undefined } as object}>
                   <BoxCard
                     step={st}
                     lab={lab}
-                    heat={st.kind === "input" ? { color: IN, text: "" } : heatOf(heat[st.id])}
+                    gate={gates?.[st.id]?.[0]}
+                    badge={badges.get(st.id)}
+                    dropped={dropped.has(st.id)}
                     selected={chosen(st.id)}
                     target={wireTarget === st.id}
-                    bottleneck={bottleneck === st.id}
                     hovered={hover === st.id && !move && !wire}
                     candidate={cand}
                     live={!!cur}
@@ -1714,7 +1652,7 @@ export function GraphEditor({
             );
           })}
           {/* Nốt: đầu vào chỉ có nốt phải, đầu ra chỉ có nốt trái. */}
-          {steps.map((st) => {
+          {steps.filter((q) => !hidden(q.id)).map((st) => {
             const nodes = [];
             const hot = hover === st.id || wire?.id === st.id || wireTarget === st.id;
             const dim = dimOf(st.id);
@@ -1731,34 +1669,16 @@ export function GraphEditor({
               if (side === "in" && canWire(t, st)) connect(t.id, st.id);
             };
             if (move?.ids.has(st.id)) return null;
-            if (st.kind !== "input") {
+            {
               const p = inPt(st);
-              nodes.push(<Port key={`i${st.id}`} x={p.x} y={p.y} hot={hot} dim={dim} small={st.kind === "review"} color={st.kind === "output" ? OUT : "#94A3B8"} active={parentsOf(lab, st.id).length > 0} label={`Nốt vào của ${st.title}: kéo sang hộp trước để nối`} onMove={startWire("in")} onEnd={endWire("in")} />);
+              nodes.push(<Port key={`i${st.id}`} x={p.x} y={p.y} hot={hot} dim={dim} color="#94A3B8" active={parentsOf(lab, st.id).length > 0} label={`Nốt vào của ${st.title}: kéo sang hộp trước để nối`} onMove={startWire("in")} onEnd={endWire("in")} />);
             }
-            if (st.kind !== "output") {
+            {
               const p = outPt(st);
-              nodes.push(<Port key={`o${st.id}`} x={p.x} y={p.y} hot={hot} dim={dim} small={st.kind === "review"} color={st.kind === "input" ? IN : COLOR} active={childrenOf(lab, st.id).length > 0} label={`Nốt ra của ${st.title}: kéo sang hộp sau để nối`} onMove={startWire("out")} onEnd={endWire("out")} />);
+              nodes.push(<Port key={`o${st.id}`} x={p.x} y={p.y} hot={hot} dim={dim} color={kindColor(st)} active={childrenOf(lab, st.id).length > 0} label={`Nốt ra của ${st.title}: kéo sang hộp sau để nối`} onMove={startWire("out")} onEnd={endWire("out")} />);
             }
             return nodes;
           })}
-          {/* Ô chọn chạy thử cạnh hộp đầu ra. */}
-          {steps
-            .filter((st) => st.kind === "output")
-            .map((st) => {
-              const on = picked.has(st.id);
-              return (
-                <Pressable
-                  key={`pick-${st.id}`}
-                  accessibilityRole="checkbox"
-                  accessibilityState={{ checked: on }}
-                  accessibilityLabel={`Chọn đầu ra ${st.title} để chạy thử`}
-                  onPress={() => onPick(st.id)}
-                  style={{ position: "absolute", left: st.x + W + 8, top: st.y + H / 2 - 12, width: 24, height: 24, borderRadius: 6, borderWidth: 1.5, borderColor: on ? COLOR : s.c.border, backgroundColor: on ? COLOR : s.c.surface1, alignItems: "center", justifyContent: "center" }}
-                >
-                  <Text style={{ color: "#fff", fontSize: 13, fontWeight: "800" }}>{on ? "✓" : ""}</Text>
-                </Pressable>
-              );
-            })}
           {marquee ? (
             <View
               pointerEvents="none"

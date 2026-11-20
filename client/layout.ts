@@ -5,8 +5,8 @@ export const W = 188;
 export const H = 76;
 /** Người duyệt chỉ là nút tròn nhỏ (bấm để xem thông tin). */
 export const RV = 44;
-export const wOf = (st: { kind: string }) => (st.kind === "review" ? RV : W);
-export const hOf = (st: { kind: string }) => (st.kind === "review" ? RV : H);
+export const wOf = (_st: { kind: string }) => W;
+export const hOf = (_st: { kind: string }) => H;
 const SNAP = 10;
 
 /** Làm thẳng dây, giữ bố cục bạn đã xếp (không xếp lại theo mẫu), dời ít nhất có thể:

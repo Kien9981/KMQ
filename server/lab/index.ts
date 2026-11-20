@@ -1,65 +1,70 @@
-// Thử nghiệm: cây workflow để tìm cách làm khả thi trước khi xây kiến trúc.
-// Mỗi lá của cây là một workflow. Chạy song song nhiều lá, mỗi lá một chat; agent ghi kết quả từng
-// bước thành dòng JSON, KMQ gom lại tô màu cây (bản đồ điểm yếu). Nhánh gần đạt → kiến trúc.
+// Test tree: đi từ con số 0 tới workflow tự động, từng mục tiêu một. Mọi việc làm trong chat;
+// bảng cạnh chat để xem tổng thể, sửa vài hộp, bấm A/B ở hộp ⚖️ và 🔒 chốt. Tree đã chốt hết = workflow.
 import type { PluginBeforeRequests, PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 import { defineAgentTool } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   AGENTS,
   agentColor,
-  DEFAULT_TOOLS,
-  labCreateRpc,
+  goalOf,
+  goalsInOrder,
+  goalState,
+  isReady,
+  KINDS,
+  labBusyRpc,
+  labCloneRpc,
   labDeleteRpc,
+  labGateRpc,
+  labHumanDoneRpc,
+  labLinkedRpc,
+  labLinkRpc,
+  labLockRpc,
+  labMoveRpc,
   labOverviewRpc,
-  labPreviewRpc,
-  labPromoteRpc,
   labRevealRpc,
+  labRevertRpc,
+  labRevsRpc,
   labRunRpc,
   labSaveRpc,
   labSetProjectRpc,
-  labMoveRpc,
-  labScoreRpc,
-  labRevsRpc,
-  labLinkRpc,
-  labLinkedRpc,
-  labRevertRpc,
-  labProgressRpc,
-  labSetProgressRpc,
-  type LabProgress,
-  type ChatProgress,
-  KINDS,
-  flowTo,
-  inputOf,
-  labAiRpc,
-  outputsOf,
-  parentsOf,
+  labStartRpc,
+  labVoteRpc,
+  labApproveRpc,
+  pendLines,
+  applyPend,
+  newBox,
   skillRefs,
+  stageOf,
+  verName,
+  versionOf,
+  WHO,
+  type GateResult,
   type Lab,
   type LabOverview,
-  type LabEdge,
+  type LabRule,
   type LabRun,
   type LabStep,
-  type StepHeat,
-  type StepResult,
 } from "../../shared/lab";
-import type { Architecture, Node } from "../../shared/architecture";
-import { addArchitecture } from "../architecture";
-import { allProjects, extraAgentLabels, kmqHome, readJson, writeJson } from "../paseo";
-import { removeSkills, skillTaken, writeSkill } from "../skillExport";
-import { applyOps, brief, COL, placeNew, ROW, TreeOp } from "./tree";
+import { allProjects, extraAgentLabels, kmqHome, paseoHome, providerFamily, readJson, writeJson } from "../paseo";
+import { catalog } from "../mcp/sources";
+import { downServers } from "../mcp";
+import { blenderExe, runGate } from "../gates";
+import { applyOps, brief, tidyStage, TreeOp } from "./tree";
 
 type PaseoApi = PluginHandlerContext["paseo"];
 
 interface StoreFile {
-  version: 1;
+  version: 2;
   labs: Lab[];
   runs: LabRun[];
-  /** agentId → labId: chat gắn với test tree (bảng rời cạnh chat, tool sửa tree). */
-  links?: Record<string, string>;
+  /** agentId → labId: chat gắn với tree. */
+  links: Record<string, string>;
+  /** Chat được giao một hộp (kmq_step_delegate): chỉ làm việc, không sửa tree. */
+  delegates: Record<string, { labId: string; step: string; parent: string; at: string }>;
 }
 
 /** Một lần sửa, kèm bản lab TRƯỚC lần sửa để hoàn tác. */
@@ -72,136 +77,86 @@ interface HistEntry {
 }
 
 const storePath = join(kmqHome, "lab.json");
-const runsDir = join(kmqHome, "lab-runs");
 const DEFAULT_DIR = join(kmqHome, "lab-work");
 const histDir = join(kmqHome, "lab-history");
-const progressPath = join(kmqHome, "lab-progress.json");
-
-// ---------- tiến độ đang làm ----------
-
-/** Lưu: labId → { chats: agentId → tiến độ riêng của chat đó }. Mỗi chat một bước đang làm, nên 2 chat chạy 2 nhánh hiện 2 vòng sáng. */
-type ProgressStore = Record<string, { chats: Record<string, ChatProgress> }>;
-const arr = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
-
-function readStore(): ProgressStore {
-  const raw = readJson<Record<string, { chats?: Record<string, Partial<ChatProgress>>; active?: unknown; passed?: unknown; by?: unknown; at?: unknown }>>(progressPath, {});
-  const out: ProgressStore = {};
-  for (const [labId, v] of Object.entries(raw && typeof raw === "object" ? raw : {})) {
-    const chats: Record<string, ChatProgress> = {};
-    for (const [k, c] of Object.entries(v?.chats ?? {})) chats[k] = { active: arr(c?.active), passed: arr(c?.passed), label: String(c?.label ?? ""), at: String(c?.at ?? "") };
-    // Dữ liệu cũ (chung cả tree): chuyển thành một mục.
-    if (!v?.chats && (arr(v?.active).length || arr(v?.passed).length)) chats.legacy = { active: arr(v?.active), passed: arr(v?.passed), label: "Chat", at: String(v?.at ?? "") };
-    out[labId] = { chats };
-  }
-  return out;
-}
-
-/** Gộp các chat cho client: active/passed là hợp của mọi chat, kèm chi tiết từng chat. */
-function viewProgress(st: ProgressStore): Record<string, LabProgress> {
-  const out: Record<string, LabProgress> = {};
-  for (const [labId, { chats }] of Object.entries(st)) {
-    const list = Object.values(chats);
-    const last = [...list].sort((a, b) => b.at.localeCompare(a.at))[0];
-    out[labId] = {
-      active: [...new Set(list.flatMap((c) => c.active))],
-      passed: [...new Set(list.flatMap((c) => c.passed))],
-      by: last?.label ?? "",
-      at: last?.at ?? "",
-      chats,
-    };
-  }
-  return out;
-}
-const readProgress = () => viewProgress(readStore());
-
-/** Bỏ tiến độ của một chat khỏi mọi tree (trừ `keep`): khi chat gỡ/đổi tree. */
-function dropChatProgress(agentId: string, keep?: string | null) {
-  const st = readStore();
-  let changed = false;
-  for (const [labId, p] of Object.entries(st)) if (labId !== keep && p.chats[agentId]) (delete p.chats[agentId], (changed = true));
-  if (changed) writeJson(progressPath, st);
-}
-
-/** doing: bước này đang làm (thay bước đang làm cũ của chat này); done: xong bước; clear: bỏ đánh dấu; reset: xoá tiến độ.
- *  `key` = chat (agentId) hoặc "Bạn". Bạn bỏ đánh dấu / reset thì áp lên mọi chat của tree. */
-function setProgress(lab: Lab, step: string | null, status: "doing" | "done" | "clear" | "reset", key: string, label: string): Record<string, LabProgress> {
-  const st = readStore();
-  const p = (st[lab.id] ??= { chats: {} });
-  let id: string | null = null;
-  if (step) {
-    const s = lab.steps.find((x) => x.id === step) ?? lab.steps.find((x) => x.title.trim().toLowerCase() === step.trim().toLowerCase());
-    if (!s) throw new Error(`Không thấy bước "${step}" trong tree "${lab.name}". Có: ${lab.steps.filter((x) => x.kind !== "input").map((x) => `${x.title} (${x.id})`).join(", ")}.`);
-    id = s.id;
-  }
-  const all = key === "Bạn" && (status === "clear" || status === "reset");
-  const targets = all ? Object.values(p.chats) : [(p.chats[key] ??= { active: [], passed: [], label, at: "" })];
-  for (const c of targets) {
-    if (status === "reset") (c.active = []), (c.passed = []);
-    else if (status === "doing" && id) (c.active = [id]), (c.passed = c.passed.filter((x) => x !== id));
-    else if (status === "done" && id) (c.active = c.active.filter((x) => x !== id)), (c.passed = [...c.passed.filter((x) => x !== id), id]);
-    else if (status === "clear") id ? ((c.active = c.active.filter((x) => x !== id)), (c.passed = c.passed.filter((x) => x !== id))) : (c.active = []);
-    else throw new Error("Cần tên hoặc id bước.");
-    // Chỉ giữ bước còn tồn tại.
-    const ids = new Set(lab.steps.map((x) => x.id));
-    c.active = c.active.filter((x) => ids.has(x));
-    c.passed = c.passed.filter((x) => ids.has(x));
-    c.at = new Date().toISOString();
-  }
-  if (!all) p.chats[key].label = label;
-  // Chat không còn gì thì bỏ hẳn.
-  for (const [k, c] of Object.entries(p.chats)) if (!c.active.length && !c.passed.length) delete p.chats[k];
-  writeJson(progressPath, st);
-  return viewProgress(st);
-}
-/** Tên chat ngắn để hiện trên đồ thị. */
-const chatLabel = (title: string | null | undefined, id: string) => (title?.trim() || `chat ${id.slice(0, 6)}`).slice(0, 28);
-const histOf = (labId: string) => join(histDir, `${labId}.json`);
-const readHist = (labId: string): HistEntry[] => readJson<HistEntry[]>(histOf(labId), []);
-/** Nơi chat chạy thử làm việc: project được gán, chưa gán thì thư mục mặc định của KMQ. */
-const workDir = (lab: Lab) => (lab.project?.trim() && existsSync(lab.project.trim()) ? lab.project.trim() : DEFAULT_DIR);
-/** Thư mục kết quả: tự chọn (custom), hoặc thư mục "output" ngay ở gốc project (tạo nếu chưa có, có rồi thì dùng luôn). */
-const outDir = (lab: Lab) => (lab.dirMode === "custom" && lab.dir.trim() ? lab.dir.trim() : join(workDir(lab), "output"));
-/** Tên thư mục con của một lượt: dễ đọc khi mở output (tên nhánh + mã lượt). */
-const runFolder = (label: string, id: string) => `${label.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").replace(/Đ/g, "D").replace(/[^\w-]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 40) || "ket_qua"}_${id}`;
+const gatesLogDir = join(kmqHome, "lab-gates");
 const PROVIDERS = ["claude-api/claude-opus", "claude-api/claude-sonnet", "claude/claude-opus-5-5"];
 
-// ---------- store ----------
+/** Nơi chat làm việc: project được gán, chưa gán thì thư mục mặc định của KMQ. */
+const workDir = (lab: Lab) => (lab.project?.trim() && existsSync(lab.project.trim()) ? lab.project.trim() : DEFAULT_DIR);
+/** Thư mục kết quả: "output" ở gốc project. */
+const outDir = (lab: Lab) => join(workDir(lab), "output");
 
-/** Bước kiểu cũ: có parent (cây), chưa có vị trí. */
-type TreeStep = Omit<LabStep, "x" | "y" | "min"> & { parent: string | null; x?: number; y?: number; min?: number };
+// ---------- lưu kèm project (để commit git) ----------
 
-const inputBox = (): LabStep => ({ id: "input", kind: "input", x: 20, y: 20, title: "Đầu vào", agent: "Bạn", tools: [], mode: "fixed", how: "", retries: 0, review: false, min: 7 });
+/** File tree trong project: <project>/.kmq/tree/<id>.json. */
+const treeFile = (lab: Lab) => (lab.project?.trim() && existsSync(lab.project.trim()) ? join(lab.project.trim(), ".kmq", "tree", `${lab.id}.json`) : null);
+const forDisk = (lab: Lab) => {
+  const { project: _p, ...rest } = lab;
+  return rest;
+};
 
-/** Cây (parent) → hộp + dây: thêm hộp Đầu vào nối vào các gốc, xếp cột theo độ sâu, mỗi lá một hàng. */
-function fromTree(tree: TreeStep[]): { steps: LabStep[]; edges: LabEdge[] } {
-  const input = inputBox();
-  const kids = (id: string | null) => tree.filter((s) => s.parent === id);
-  const pos = new Map<string, { x: number; y: number }>();
-  let row = 0;
-  const walk = (s: TreeStep, depth: number): number => {
-    const k = kids(s.id);
-    let y: number;
-    if (k.length) {
-      const ys = k.map((c) => walk(c, depth + 1));
-      y = (ys[0] + ys[ys.length - 1]) / 2;
-    } else y = row++;
-    pos.set(s.id, { x: 20 + (depth + 1) * COL, y: 20 + y * ROW });
-    return y;
-  };
-  const ys = kids(null).map((r) => walk(r, 0));
-  input.y = 20 + (ys.length ? ((ys[0] + ys[ys.length - 1]) / 2) * ROW : 0);
-  const steps: LabStep[] = [input];
-  const edges: LabEdge[] = [];
-  for (const s of tree) {
-    const { parent, ...rest } = s;
-    steps.push({ min: 7, ...rest, ...pos.get(s.id)! });
-    edges.push({ from: parent ?? input.id, to: s.id });
+function writeTreeFiles(d: StoreFile) {
+  for (const lab of d.labs) {
+    const f = treeFile(lab);
+    if (!f) continue;
+    const body = JSON.stringify(forDisk(lab), null, 2) + "\n";
+    try {
+      if (existsSync(f) && readFileSync(f, "utf8") === body) continue;
+      mkdirSync(dirname(f), { recursive: true });
+      writeFileSync(f, body, "utf8");
+    } catch (e) {
+      console.error("kmq: không ghi được tree vào project", f, e);
+    }
   }
-  return { steps, edges };
 }
 
+function dropTreeFile(lab: Lab | undefined) {
+  const f = lab && treeFile(lab);
+  if (!f || !existsSync(f)) return;
+  try {
+    unlinkSync(f);
+  } catch (e) {
+    console.error("kmq: không xoá được file tree cũ", f, e);
+  }
+}
+
+let lastScan = 0;
+/** Bản trong project mới hơn (vd vừa git pull) thì lấy; tree có trong project mà chưa có ở đây thì thêm. */
+function pullTreeFiles(d: StoreFile): boolean {
+  let changed = false;
+  const take = (file: string, project: string) => {
+    const raw = readJson<Partial<Lab> | null>(file, null);
+    if (!raw || typeof raw.id !== "string" || !Array.isArray(raw.steps)) return;
+    const i = d.labs.findIndex((l) => l.id === raw.id);
+    if (i >= 0 && (raw.rev ?? 0) <= (d.labs[i].rev ?? 0)) return;
+    const lab = { ...(i >= 0 ? d.labs[i] : {}), ...raw, project } as Lab;
+    if (i >= 0) d.labs[i] = lab;
+    else d.labs.push(lab);
+    changed = true;
+  };
+  for (const lab of [...d.labs]) {
+    const f = treeFile(lab);
+    if (f && existsSync(f)) take(f, lab.project);
+  }
+  if (Date.now() - lastScan > 30_000) {
+    lastScan = Date.now();
+    for (const p of allProjects()) {
+      const dir = join(p.path, ".kmq", "tree");
+      if (!existsSync(dir)) continue;
+      try {
+        for (const n of readdirSync(dir)) if (n.endsWith(".json") && !d.labs.some((l) => `${l.id}.json` === n)) take(join(dir, n), p.path);
+      } catch {
+        // Không đọc được thư mục: bỏ qua.
+      }
+    }
+  }
+  return changed;
+}
+
+// ---------- agent ----------
+
 const AGENT_IDS: string[] = AGENTS.map((a) => a.id);
-/** Danh sách "Ai làm" hiện tại: Claude, Codex, provider khác đang bật trong Paseo, rồi Bạn. */
 function agentList(): { id: string; color: string; hint: string }[] {
   const base = AGENTS.filter((a) => a.id !== "Bạn").map((a) => ({ ...a }));
   const extra = extraAgentLabels()
@@ -212,140 +167,89 @@ function agentList(): { id: string; color: string; hint: string }[] {
 }
 const agentIds = () => agentList().map((a) => a.id);
 
-/** Dữ liệu cũ (làn công cụ, cây parent) → mẫu mới: agent + công cụ, hộp + dây, hộp đầu vào/đầu ra. */
+// ---------- store ----------
+
+/** Dữ liệu kiểu cũ (input/step/gate/judge/review/output) → 6 loại hộp mới; điền trường thiếu. */
 function migrate(d: StoreFile): boolean {
   let changed = false;
-  for (const lab of d.labs as (Lab & { lanes?: string[] })[]) {
-    if (!Array.isArray(lab.tools)) {
-      lab.tools = [...new Set([...DEFAULT_TOOLS, ...(lab.lanes ?? []).filter((l) => !AGENT_IDS.includes(l) && l !== "AI tự chọn" && l !== "Painter")])];
-      changed = true;
-    }
-    delete lab.lanes;
-    // Mẫu mới: concept hỏi trong chat thay cho đường dẫn gắn sẵn; thư mục cũ đã đặt thì giữ ở chế độ tự chọn.
-    if (typeof (lab as Partial<Lab>).concept !== "boolean") {
-      lab.concept = !!lab.input?.trim();
-      lab.input = "";
-      changed = true;
-    }
-    if (typeof (lab as Partial<Lab>).project !== "string") {
-      lab.project = "";
-      changed = true;
-    }
-    if ((lab as Partial<Lab>).dirMode !== "auto" && (lab as Partial<Lab>).dirMode !== "custom") {
-      lab.dirMode = lab.dir?.trim() ? "custom" : "auto";
-      changed = true;
-    }
-    for (const s of lab.steps as unknown as (TreeStep & { lane?: string })[]) {
-      if (s.kind) continue;
-      const lane = s.lane ?? "";
-      s.kind = "step";
-      s.agent = AGENT_IDS.includes(lane) ? lane : "Claude";
-      s.tools = !lane || AGENT_IDS.includes(lane) || lane === "AI tự chọn" ? [] : [lane === "Painter" ? "Substance Painter" : lane];
-      if (lane === "AI tự chọn") s.mode = "free";
-      delete s.lane;
-      changed = true;
-    }
-    if (!Array.isArray(lab.edges)) {
-      const tree = lab.steps as unknown as TreeStep[];
-      if (tree.length && !outputsOf(lab.steps).length) {
-        for (const leaf of tree.filter((s) => !tree.some((c) => c.parent === s.id))) {
-          const id = randomUUID().slice(0, 8);
-          tree.push({ id, parent: leaf.id, kind: "output", title: `Kết quả: ${leaf.title}`, agent: "Claude", tools: [], mode: "fixed", how: "", retries: 0, review: false });
-          for (const r of d.runs) if (r.labId === lab.id && r.leaf === leaf.id) r.leaf = id;
-        }
+  const OLD: Record<string, LabStep["kind"]> = { input: "lock", step: "try", gate: "check", judge: "compare", review: "compare", output: "lock" };
+  for (const lab of d.labs as (Lab & Record<string, unknown>)[]) {
+    for (const k of ["input", "concept", "dirMode", "dir", "tools", "skill", "done", "profiles"]) if (k in lab) (delete lab[k], (changed = true));
+    if (typeof lab.goal !== "string") (lab.goal = ""), (changed = true);
+    if (typeof lab.project !== "string") (lab.project = ""), (changed = true);
+    if (typeof lab.rev !== "number") (lab.rev = 1), (changed = true);
+    if (!Array.isArray(lab.rules)) (lab.rules = []), (changed = true);
+    if (!Array.isArray(lab.edges)) (lab.edges = []), (changed = true);
+    lab.steps = (lab.steps as unknown as Record<string, unknown>[]).map((raw) => {
+      const kind = raw.kind as string;
+      if (kind in KINDS && "done" in raw && "state" in raw) {
+        const def = newBox("", kind as LabStep["kind"], "") as unknown as Record<string, unknown>;
+        for (const [k, v] of Object.entries(def)) if (!(k in raw)) ((raw[k] = structuredClone(v)), (changed = true));
+        return raw as unknown as LabStep;
       }
-      Object.assign(lab, fromTree(tree));
       changed = true;
+      const nk = kind in KINDS ? (kind as LabStep["kind"]) : (OLD[kind] ?? "try");
+      const b = newBox(String(raw.id), nk, String(raw.title ?? KINDS[nk].label), Number(raw.x) || 0, Number(raw.y) || 0);
+      for (const f of ["who", "agent", "how", "command", "done", "a", "b", "state", "file", "image", "note"] as const) if (typeof raw[f] === "string") (b as Record<string, unknown>)[f] = raw[f];
+      if (Array.isArray(raw.tools)) b.tools = (raw.tools as unknown[]).map(String);
+      if (typeof raw.retries === "number") b.retries = raw.retries;
+      if (kind === "input") (b.title = "Đầu vào"), (b.state = "locked"), (b.note = "Concept + model mẫu");
+      if (kind === "output") b.state = "proposed";
+      if (b.who !== "ai" && b.who !== "both" && b.who !== "human") b.who = "ai";
+      return b;
+    });
+    for (const r of lab.rules as (LabRule & Record<string, unknown>)[]) {
+      if (r.status === ("note" as string)) (r.status = "trial"), (changed = true);
+      if (!Array.isArray(r.steps)) (r.steps = []), (changed = true);
+      if (typeof r.gate !== "string") (r.gate = ""), (changed = true);
+      if ("profiles" in r) (delete r.profiles, (changed = true));
+      if ("src" in r) (delete r.src, (changed = true));
     }
-    if (!inputOf(lab)) {
-      lab.steps.unshift(inputBox());
-      changed = true;
-    }
-    // Mẫu có hộp kiểm, luật, tiêu chí hoàn thành, phiên bản.
-    if (typeof (lab as Partial<Lab>).done !== "string") (lab.done = ""), (changed = true);
-    if (!Array.isArray((lab as Partial<Lab>).rules)) (lab.rules = []), (changed = true);
-    if (typeof (lab as Partial<Lab>).rev !== "number") (lab.rev = 1), (changed = true);
-    for (const s of lab.steps) if (typeof (s as Partial<LabStep>).min !== "number") (s.min = 7), (changed = true);
   }
+  // Lượt kiểu cũ (chạy nhánh) không còn dùng.
+  const before = d.runs.length;
+  d.runs = d.runs.filter((r) => typeof r.label === "string" && typeof r.agentId === "string" && !("leaf" in r));
+  if (d.runs.length !== before) changed = true;
   return changed;
 }
 
 function read(): StoreFile {
-  const raw = readJson<Partial<StoreFile>>(storePath, {});
-  const d: StoreFile = { version: 1, labs: Array.isArray(raw.labs) ? raw.labs : [], runs: Array.isArray(raw.runs) ? raw.runs : [], links: raw.links && typeof raw.links === "object" ? raw.links : {} };
-  if (migrate(d)) writeJson(storePath, d);
+  const raw = readJson<Partial<StoreFile> & { version?: number }>(storePath, {});
+  const d: StoreFile = {
+    version: 2,
+    labs: Array.isArray(raw.labs) ? raw.labs : [],
+    runs: Array.isArray(raw.runs) ? raw.runs : [],
+    links: raw.links && typeof raw.links === "object" ? raw.links : {},
+    delegates: raw.delegates && typeof raw.delegates === "object" ? raw.delegates : {},
+  };
+  let m = migrate(d) || raw.version !== 2;
+  if (pullTreeFiles(d)) (migrate(d), (m = true));
+  if (m) writeJson(storePath, d);
   return d;
 }
 
-const logOf = (runId: string) => join(runsDir, `${runId}.jsonl`);
-
-function results(runId: string): StepResult[] {
-  let text = "";
-  try {
-    text = readFileSync(logOf(runId), "utf8");
-  } catch {
-    return [];
-  }
-  const out: StepResult[] = [];
-  for (const line of text.split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    try {
-      const r = JSON.parse(line);
-      if (typeof r.step !== "string") continue;
-      const status = ["ok", "retry", "fail", "skip"].includes(r.status) ? r.status : "fail";
-      out.push({
-        run: runId,
-        step: r.step,
-        status,
-        attempts: Number(r.attempts) || 1,
-        score: typeof r.score === "number" ? r.score : null,
-        note: String(r.note ?? ""),
-        image: typeof r.image === "string" && r.image ? r.image : null,
-        at: String(r.at ?? ""),
-      });
-    } catch {
-      // Dòng hỏng: bỏ qua.
-    }
-  }
-  return out;
-}
+const histOf = (labId: string) => join(histDir, `${labId}.json`);
+const readHist = (labId: string): HistEntry[] => readJson<HistEntry[]>(histOf(labId), []);
 
 function overview(d = read()): LabOverview {
-  const res: LabOverview["results"] = {};
-  const heat: LabOverview["heat"] = {};
-  const scored = new Map<StepHeat, number>(); // số lượt có điểm, để lấy trung bình đúng
-  for (const r of d.runs) {
-    const rs = results(r.id);
-    res[r.id] = rs;
-    // Một bước có thể ghi nhiều dòng (mỗi lần thử); lấy dòng cuối làm kết quả của lượt này.
-    const last = new Map<string, StepResult>();
-    for (const x of rs) last.set(x.step, x);
-    for (const x of last.values()) {
-      if (x.status === "skip") continue;
-      const h = ((heat[r.labId] ??= {})[x.step] ??= { ok: 0, retry: 0, fail: 0, attempts: 0, score: null, last: null } as StepHeat);
-      h[x.status]++;
-      h.attempts += x.attempts;
-      if (x.score != null) {
-        const n = (scored.get(h) ?? 0) + 1;
-        scored.set(h, n);
-        h.score = h.score == null ? x.score : Math.round(((h.score * (n - 1) + x.score) / n) * 10) / 10;
-      }
-      if (!h.last || x.at >= h.last.at) h.last = x;
-    }
-  }
-  return { labs: d.labs, runs: [...d.runs].reverse(), heat, results: res,
-    providers: PROVIDERS,
+  const chats: Record<string, string[]> = {};
+  for (const [a, l] of Object.entries(d.links)) (chats[l] ??= []).push(a);
+  return {
+    labs: d.labs,
+    runs: [...d.runs].reverse(),
     agents: agentList(),
-    outDirs: Object.fromEntries(d.labs.map((l) => [l.id, outDir(l)])),
     projects: allProjects().map((p) => ({ name: p.name, path: p.path })),
-    changes: Object.fromEntries(d.labs.map((l) => [l.id, readHist(l.id).slice(-15).reverse().map(({ before, ...c }) => c)])),
+    changes: Object.fromEntries(d.labs.map((l) => [l.id, readHist(l.id).slice(-15).reverse().map(({ before: _b, ...c }) => c)])),
+    gates: Object.fromEntries(d.labs.map((l) => [l.id, gatesByStep(l.id)])),
+    treeFiles: Object.fromEntries(d.labs.flatMap((l) => (treeFile(l) ? [[l.id, treeFile(l)!]] : []))),
+    chats,
   };
 }
 
-/** Ghi lab mới vào store: tăng phiên bản, lưu bản trước vào lịch sử (gộp các lần sửa liên tiếp của cùng người trong 90 giây). */
+/** Ghi lab mới: tăng phiên bản, lưu bản trước vào lịch sử (gộp các lần sửa liên tiếp của bạn trong 90 giây). */
 function commit(d: StoreFile, next: Lab, by: string, summary: string): Lab {
   const i = d.labs.findIndex((x) => x.id === next.id);
-  if (i < 0) throw new Error("Thử nghiệm này đã bị xoá.");
+  if (i < 0) throw new Error("Tree này đã bị xoá.");
   const prev = d.labs[i];
   const saved: Lab = { ...next, project: prev.project, rev: (prev.rev ?? 0) + 1 };
   d.labs[i] = saved;
@@ -362,24 +266,24 @@ function commit(d: StoreFile, next: Lab, by: string, summary: string): Lab {
   return saved;
 }
 
-/** Tóm tắt khác biệt cho lịch sử khi bạn sửa trên bảng. */
+/** Tóm tắt khác biệt khi bạn sửa trên bảng. */
 function diffText(a: Lab, b: Lab): string {
   const out: string[] = [];
   const ida = new Map(a.steps.map((s) => [s.id, s]));
   const idb = new Map(b.steps.map((s) => [s.id, s]));
-  for (const s of b.steps) if (!ida.has(s.id)) out.push(`thêm "${s.title}"`);
-  for (const s of a.steps) if (!idb.has(s.id)) out.push(`xoá "${s.title}"`);
+  for (const s of b.steps) if (!ida.has(s.id)) out.push(`thêm ${KINDS[s.kind].icon} "${s.title.slice(0, 30)}"`);
+  for (const s of a.steps) if (!idb.has(s.id)) out.push(`xoá ${KINDS[s.kind].icon} "${s.title.slice(0, 30)}"`);
   for (const s of b.steps) {
     const o = ida.get(s.id);
     if (!o) continue;
     const { x, y, ...p } = s;
     const { x: ox, y: oy, ...q } = o;
-    if (JSON.stringify(p) !== JSON.stringify(q)) out.push(`sửa "${s.title}"`);
+    if (JSON.stringify(p) !== JSON.stringify(q)) out.push(`sửa "${s.title.slice(0, 30)}"`);
     else if (x !== ox || y !== oy) out.push("xếp lại");
   }
   if (JSON.stringify(a.edges) !== JSON.stringify(b.edges)) out.push("đổi dây");
-  if (a.goal !== b.goal || a.done !== b.done) out.push("sửa mục tiêu/tiêu chí");
-  if (JSON.stringify(a.rules) !== JSON.stringify(b.rules)) out.push("sửa luật");
+  if (a.goal !== b.goal || a.name !== b.name || a.icon !== b.icon) out.push("sửa tên/mục đích");
+  if (JSON.stringify(a.rules) !== JSON.stringify(b.rules)) out.push("sửa bài học");
   return [...new Set(out)].slice(0, 6).join(", ");
 }
 
@@ -387,485 +291,288 @@ function update(fn: (d: StoreFile) => void): LabOverview {
   const d = read();
   fn(d);
   writeJson(storePath, d);
+  writeTreeFiles(d);
   return overview(d);
 }
 
-// ---------- prompt ----------
-
-const who = (s: LabStep) => `${s.agent}${s.tools.length ? " + " + s.tools.join(", ") : ""}`;
-
-/** Hộp làm trước hộp kiểm (để biết quay lại sửa hộp nào). */
-const fixTarget = (lab: Lab, s: LabStep) =>
-  parentsOf(lab, s.id)
-    .map((p) => lab.steps.find((x) => x.id === p))
-    .filter((p): p is LabStep => !!p && p.kind !== "input");
-
-function checkText(lab: Lab, s: LabStep, n: number, log: string, num: Map<string, number>, after: string): string {
-  const k = KINDS[s.kind];
-  const back = fixTarget(lab, s);
-  const backTxt = back.length ? back.map((b) => `[${num.get(b.id) ?? "?"}] ${b.title}`).join(", ") : "bước trước";
-  const lines = [`[${n}] ${k.icon} ${k.label.toUpperCase()}: ${s.title}   — mã bước: ${s.id}${after}`];
-  if (s.kind === "gate")
-    lines.push(
-      `   KIỂM BẰNG MÁY, đo được, không cảm tính: ${s.how || s.title}${s.tools.length ? ` (dùng ${s.tools.join(", ")})` : ""}.`,
-      `   Chạy lệnh/script/số liệu thật và dán kết quả đo vào note. Trượt → quay lại sửa ${backTxt} rồi kiểm lại, tối đa ${s.retries || 1} vòng. Vẫn trượt → fail.`,
-    );
-  else if (s.kind === "judge")
-    lines.push(
-      `   CHẤM ĐIỂM bởi ${s.agent}${back.some((b) => b.agent === s.agent) ? " (cùng agent với người làm: chấm khắt khe, coi như người ngoài)" : " — KHÁC người làm; giao cho đúng agent này chấm, không tự chấm hộ"}.`,
-      `   Tiêu chí: ${s.how || "độ khớp concept"}. Đặt ảnh kết quả cạnh concept rồi chấm 1-10 từng tiêu chí, điểm chung = trung bình có trọng số.`,
-      `   Ngưỡng qua: ${s.min}/10. Dưới ngưỡng → đưa nhận xét cụ thể cho ${backTxt} sửa rồi chấm lại, tối đa ${s.retries || 1} vòng. Vẫn dưới → fail.`,
-    );
-  else
-    lines.push(`   NGƯỜI DUYỆT: DỪNG, gửi ảnh + tóm tắt cho người dùng${s.how ? `, hỏi: ${s.how}` : ""}. Chờ họ trả lời rồi mới đi tiếp. Họ không duyệt → quay lại ${backTxt} theo góp ý.`);
-  lines.push(`   Xong, nối 1 dòng vào ${log}: {"step":"${s.id}","status":"ok|retry|fail","attempts":<số vòng>,"score":<điểm hoặc null>,"note":"<kết quả đo / nhận xét>","image":"<ảnh hoặc null>","at":"<ISO time>"}`);
-  return lines.join("\n");
-}
-
-function stepText(s: LabStep, n: number, log: string, reused: boolean, after: string): string {
-  if (s.kind === "output")
-    return `[${n}] ĐẦU RA: ${s.title}   — mã bước: ${s.id}${after}
-   ${s.how ? `Cần giao: ${s.how}.` : "Gom kết quả cuối của nhánh."} Đặt file vào thư mục kết quả, kèm ảnh so sánh cạnh concept.
-   Xong, nối 1 dòng vào ${log}: {"step":"${s.id}","status":"ok|fail","attempts":1,"score":<1-10>,"note":"<đạt/chưa đạt vì sao>","image":"<ảnh so sánh>","at":"<ISO time>"}`;
-  const lines = [`[${n}] (${who(s)}) ${s.title}   — mã bước: ${s.id}${after}`];
-  if (reused) {
-    lines.push("   ĐÃ CÓ SẴN từ lượt trước (xem thư mục dùng lại ở trên). Không làm lại, chỉ mở file kết quả để dùng tiếp.");
-    return lines.join("\n");
-  }
-  if (s.agent === "Bạn")
-    lines.push(`   NGƯỜI DÙNG TỰ LÀM: ${s.how || s.title}${s.tools.length ? ` (trong ${s.tools.join(", ")})` : ""}. Nói rõ cần họ làm gì, đưa file nào, rồi DỪNG chờ họ báo xong. Không làm thay.`);
-  else if (s.mode === "free")
-    lines.push(`   TỰ DO: mục tiêu "${s.how || s.title}". ${s.agent} tự chọn cách và công cụ hợp nhất trong số đang có (MCP, skill, app)${s.tools.length ? `, gợi ý: ${s.tools.join(", ")}` : ""}. Ghi rõ đã chọn gì và vì sao vào note.`);
-  else
-    lines.push(`   CỐ ĐỊNH: ${s.how || s.title}. ${s.agent === "Codex" ? "Giao cho Codex làm (provider codex trong Paseo hoặc codex CLI), bạn kiểm kết quả. " : s.agent !== "Claude" ? `Giao cho ${s.agent} làm (provider ${s.agent} trong Paseo), bạn kiểm kết quả. ` : ""}${s.tools.length ? `Dùng ${s.tools.join(", ")}; không tự đổi công cụ. ` : ""}Không làm được thì ghi fail và nói lý do.`);
-  const skills = skillRefs(s.how);
-  if (skills.length && s.agent !== "Bạn") lines.push(`   GỌI SKILL: ${skills.map((k) => "/" + k).join(", ")} (dùng Skill tool, làm theo hướng dẫn của skill).`);
-  if (s.retries > 0) lines.push(`   Tự kiểm kết quả, chưa ổn thì sửa, tối đa ${s.retries} lần.`);
-  if (s.review) lines.push("   Xong bước này thì DỪNG, gửi ảnh + tóm tắt cho người dùng, chờ họ trả lời rồi mới đi tiếp.");
-  lines.push(`   Xong bước, nối 1 dòng vào ${log}: {"step":"${s.id}","status":"ok|retry|fail","attempts":<số lần làm>,"score":<1-10 hoặc null>,"note":"<ngắn: làm gì, lỗi gì>","image":"<ảnh kết quả bước hoặc null>","at":"<ISO time>"}`);
-  return lines.join("\n");
-}
-
-/** Dòng concept trong hướng dẫn: có concept gốc thì chat HỎI người dùng gửi ảnh, không gắn sẵn đường dẫn. */
-function conceptLine(lab: Lab, given = ""): string {
-  if (given.trim()) return given.trim();
-  if (lab.concept)
-    return "CÓ ẢNH CONCEPT GỐC. Việc ĐẦU TIÊN: hỏi người dùng gửi ảnh concept gốc ngay trong chat này (đường dẫn file hoặc kéo ảnh vào), rồi DỪNG chờ trả lời. Có ảnh rồi mới làm các bước, và dùng ảnh đó để so khớp/chấm điểm. Chép ảnh vào thư mục kết quả với tên concept.<đuôi>.";
-  return "KHÔNG CÓ. Làm từ ý tưởng trong mục tiêu (bước tạo concept trong đồ thị, nếu có).";
-}
-
-function compile(lab: Lab, leaf: string, run: { id: string; dir: string; input: string; from: string | null; reuseDir: string | null }): string {
-  const path = flowTo(lab, leaf);
-  if (!path.length) throw new Error("Không thấy đầu ra.");
-  const log = logOf(run.id);
-  const num = new Map(path.map((s, i) => [s.id, i + 1]));
-  // Chạy lại từ một hộp: hộp nào không phụ thuộc vào nó thì dùng lại kết quả cũ.
-  const redo = run.from ? new Set(path.filter((s) => flowTo(lab, s.id).some((x) => x.id === run.from)).map((s) => s.id)) : null;
-  const steps = path
-    .map((s, i) => {
-      const deps = parentsOf(lab, s.id).filter((p) => num.has(p));
-      const prev = path[i - 1]?.id;
-      const after =
-        deps.length > 1
-          ? `\n   CHỜ XONG CẢ: ${deps.map((p) => `[${num.get(p)}]`).join(", ")} (các bước đó độc lập, làm song song được), rồi dùng kết quả của chúng`
-          : deps.length && deps[0] !== prev
-            ? `\n   Làm tiếp từ kết quả bước [${num.get(deps[0])}]`
-            : "";
-      if (s.kind === "gate" || s.kind === "judge" || s.kind === "review") {
-        if (redo && !redo.has(s.id)) return `[${i + 1}] ${KINDS[s.kind].icon} ${s.title} — ĐÃ QUA ở lượt trước, bỏ qua.`;
-        return checkText(lab, s, i + 1, log, num, after);
-      }
-      return stepText(s, i + 1, log, !!redo && !redo.has(s.id), after);
-    })
-    .join("\n\n");
-  return `Bạn chạy THỬ NGHIỆM một workflow của KMQ: "${lab.icon} ${lab.name}", nhánh "${path[path.length - 1].title}".
-Mục đích là xem workflow này có KHẢ THI không, chứ không phải cố cho qua. Làm trung thực: bước nào không đạt thì ghi đúng fail, nói lý do, đừng tự hạ tiêu chí.
-
-Mục tiêu chung: ${lab.goal || "(chưa ghi)"}
-${lab.done.trim() ? `Tiêu chí hoàn thành (đầu ra phải đạt hết):\n${lab.done.split("\n").filter((l) => l.trim()).map((l) => `- ${l.trim().replace(/^[-•]\s*/, "")}`).join("\n")}\n` : ""}${rulesText(lab)}Ảnh concept: ${conceptLine(lab, run.input)}
-Thư mục kết quả của lượt này: ${run.dir}  (ảnh kết quả từng bước lưu ở ${join(run.dir, "steps")}/<mã bước>.png)
-${run.reuseDir ? `Dùng lại kết quả lượt trước ở: ${run.reuseDir}\n` : ""}
-Trạng thái mỗi bước: ok = đạt ngay, retry = đạt sau khi sửa, fail = không đạt. Điểm 1-10 là độ khớp concept của kết quả bước (null nếu bước không có hình). Có Codex (provider codex trong Paseo hoặc codex CLI) thì nhờ Codex chấm thêm và ghi cả hai điểm vào note, lấy điểm thấp hơn.
-
-Các bước (theo thứ tự làm được; bước ghi "chờ xong cả" là điểm hợp của các việc song song):
-${steps}
-
-Nguyên tắc:
-- Một bước fail mà không sửa được trong số lần cho phép thì DỪNG cả workflow, báo người dùng.
-- Không tốn credit dịch vụ ngoài (Tripo…) quá 1 lần mỗi bước nếu chưa hỏi người dùng.
-- Trước khi tải hay cài phần mềm thì hỏi.
-- Trả lời tiếng Việt, ngắn; câu hỏi nào cũng đánh số lựa chọn.
-${TREE_NOTE(lab)}
-- Cuối cùng: ảnh kết quả cuối đặt cạnh concept (lưu ${join(run.dir, "final.png")}), điểm tổng 1-10, bước yếu nhất và vì sao, công cụ nào nên thay.`;
-}
-
-function rulesText(lab: Lab): string {
-  if (!lab.rules.length) return "";
-  return `LUẬT & BÀI HỌC từ các lần chạy trước (bắt buộc theo):\n${lab.rules.map((r) => `- ${r.text}`).join("\n")}\n`;
-}
-
-/** Dặn chat: thảo luận chốt được gì thì cập nhật test tree, để lần sau workflow tự chạy đúng. */
-const TREE_NOTE = (lab: Lab) => `- TEST TREE "${lab.name}" (mã ${lab.id}) gắn với chat này. Bạn có tool kmq_tree_read / kmq_tree_update để đọc và sửa nó.
-  Khi người dùng nói "update/ghi/chốt … vào test tree", hoặc hai bên vừa chốt một cách làm, tiêu chí, công cụ, ngưỡng điểm hay bài học mới: gọi kmq_tree_update sửa đúng hộp (hoặc thêm luật/bài học), rồi báo 1 dòng đã sửa gì.
-  Bạn thấy nên sửa tree mà người dùng chưa bảo thì HỎI trước (đánh số lựa chọn), không tự sửa. Sửa xong vẫn làm tiếp việc đang dở theo cách mới.`;
-
-// ---------- run ----------
-
-async function run(paseo: PaseoApi, input: { labId: string; leaves: string[]; input: string; provider: string; from: string | null; reuse: string | null }) {
-  const d = read();
-  const lab = d.labs.find((l) => l.id === input.labId);
-  if (!lab) throw new Error("Không thấy thử nghiệm.");
-  if (!input.leaves.length) throw new Error("Chọn ít nhất một nhánh.");
-  const reuse = input.reuse ? d.runs.find((r) => r.id === input.reuse) : undefined;
-  mkdirSync(runsDir, { recursive: true });
-  const made: LabRun[] = [];
-  let failed: string | null = null;
-  for (const leaf of input.leaves) {
-    const tail = lab.steps.find((s) => s.id === leaf);
-    if (!tail) continue;
-    const id = randomUUID().slice(0, 8);
-    const dir = join(outDir(lab), runFolder(tail.title, id));
-    try {
-      mkdirSync(join(dir, "steps"), { recursive: true });
-      writeFileSync(logOf(id), "", "utf8");
-    } catch (e) {
-      failed = `${tail.title}: không tạo được thư mục kết quả ${dir} (${e instanceof Error ? e.message : String(e)}). Kiểm tra quyền ghi hoặc đổi thư mục kết quả.`;
-      break;
-    }
-    const prompt = compile(lab, leaf, { id, dir, input: input.input, from: input.from, reuseDir: reuse?.dir ?? null });
-    let agent: { id: string };
-    try {
-      agent = await paseo.agents.create({
-      cwd: workDir(lab),
-      title: `Thử: ${lab.name} · ${tail.title}`.slice(0, 80),
-      config: { provider: input.provider.includes("/") ? input.provider : PROVIDERS[0] },
-      prompt,
-      });
-    } catch (e) {
-      failed = `${tail.title}: ${e instanceof Error ? e.message : String(e)}`;
-      break;
-    }
-    made.push({
-      id,
-      labId: lab.id,
-      leaf,
-      agentId: agent.id,
-      at: new Date().toISOString(),
-      input: input.input,
-      from: input.from,
-      reuse: reuse?.id ?? null,
-      score: null,
-      comment: "",
-      dir,
-      label: tail.title,
-    });
-  }
-  const ov = update((x) => {
-    x.runs.push(...made);
-    x.runs = x.runs.slice(-300);
-    x.links ??= {};
-    for (const m of made) x.links[m.agentId] = lab.id;
+/** Sửa một tree qua lệnh (chat) rồi lưu. */
+function edit(labId: string, by: string, summary: string, fn: (lab: Lab) => Lab): Lab {
+  let out: Lab | null = null;
+  update((d) => {
+    const lab = d.labs.find((l) => l.id === labId);
+    if (!lab) throw new Error("Không thấy test tree.");
+    out = commit(d, fn(structuredClone(lab)), by, summary);
   });
-  // Đã lưu các nhánh chạy được trước; báo lỗi nhánh hỏng để người dùng biết.
-  if (failed) throw new Error(`${made.length ? `Đã chạy ${made.length} nhánh, ` : ""}không tạo được agent cho ${failed}`);
-  return { agentIds: made.map((m) => m.agentId), overview: ov };
+  return out!;
 }
 
-// ---------- skill ----------
+// ---------- 🚦 kiểm máy ----------
 
-/** Thử nghiệm bật "gọi như skill": SKILL.md liệt kê mọi nhánh, người dùng chọn nhánh khi gọi. */
-function syncLabSkill(lab: Lab): void {
-  const owner = `lab:${lab.id}`;
-  const name = lab.skill.trim();
-  if (!name || !lab.steps.length) {
-    removeSkills(owner);
-    return;
-  }
-  removeSkills(owner, name);
-  const branches = outputsOf(lab.steps)
-    .map((leaf, i) => {
-      const path = flowTo(lab, leaf.id);
-      return `### Nhánh ${i + 1}: ${leaf.title}\n${path.map((s, k) => `${k + 1}. (${s.kind === "output" ? "đầu ra" : s.kind === "step" ? who(s) : `${KINDS[s.kind].icon} ${KINDS[s.kind].label.toLowerCase()}${s.kind === "judge" ? ` bởi ${s.agent}, qua khi ≥${s.min}/10` : ""}`}${s.mode === "free" && s.kind === "step" ? ", tự do" : ""}) ${s.title}${s.how ? ` — ${s.how}` : ""}${s.retries ? ` [${s.kind === "step" ? "tự sửa" : "trượt thì quay lại sửa"} ≤${s.retries}]` : ""}${s.review ? " [DỪNG cho người duyệt]" : ""}`).join("\n")}`;
-    })
-    .join("\n\n");
-  writeSkill(
-    owner,
-    name,
-    `Workflow thử nghiệm KMQ "${lab.name}" (${outputsOf(lab.steps).length} nhánh). Dùng khi người dùng gọi /${name} hoặc muốn làm asset theo workflow "${lab.name}".`,
-    `# ${lab.icon} ${lab.name}
-
-Workflow thử nghiệm từ KMQ (Paseo). Mục tiêu: ${lab.goal || "(chưa ghi)"}
-Ảnh concept: ${lab.concept ? "có ảnh gốc: trước khi làm, hỏi người dùng gửi ảnh concept gốc trong chat rồi chờ" : "không có, làm từ ý tưởng"}
-Thư mục kết quả: ${lab.dirMode === "custom" && lab.dir.trim() ? lab.dir.trim() : lab.project.trim() ? `${join(lab.project.trim(), "output")} (project được gán)` : 'thư mục "output" ngay ở GỐC project của chat này (thư mục cha lớn nhất, không lồng trong thư mục con); chưa có thì tạo, có rồi thì dùng luôn'}. Mỗi lần chạy một thư mục con <tên nhánh>_<mã ngắn>.
-
-${lab.done.trim() ? `Tiêu chí hoàn thành:\n${lab.done.split("\n").filter((l) => l.trim()).map((l) => `- ${l.trim()}`).join("\n")}\n\n` : ""}${rulesText(lab)}
-Khi được gọi: nếu người dùng chưa nói nhánh nào thì liệt kê các nhánh dưới đây (đánh số) và hỏi. Sau đó làm đúng các bước của nhánh đó theo thứ tự.
-- Bước "tự do": tự chọn cách/công cụ hợp nhất, ghi lại đã chọn gì.
-- Bước "cố định": làm đúng cách ghi, không đổi công cụ.
-- 🚦 Cổng kiểm: đo bằng máy (script/lệnh/số liệu), trượt thì quay lại sửa bước trước. ⚖️ Chấm điểm: giao đúng agent ghi chấm theo tiêu chí, dưới ngưỡng thì quay lại sửa. 👤 Người duyệt: dừng chờ người dùng.
-- Làm trung thực: bước không đạt thì nói rõ, không tự hạ tiêu chí.
-- Mỗi bước xong, nối một dòng JSON vào ${join(runsDir, "skill-" + lab.id + ".jsonl")}: {"step":"<tên bước>","status":"ok|retry|fail","attempts":n,"score":<1-10|null>,"note":"...","image":null,"at":"<ISO>"}
-- Cuối cùng báo kết quả cạnh concept, bước yếu nhất.
-
-${branches}`,
-  );
-}
-
-// ---------- promote ----------
-
-function promote(labId: string, leaf: string, name: string): string {
-  const lab = read().labs.find((l) => l.id === labId);
-  if (!lab) throw new Error("Không thấy thử nghiệm.");
-  const path = flowTo(lab, leaf);
-  if (!path.length) throw new Error("Không thấy đầu ra.");
-  const nid = () => randomUUID().slice(0, 8);
-  const ids = new Map<string, string>();
-  const inp = inputOf(lab);
-  const first: Node = { id: nid(), type: "input.concept", label: "Concept", x: inp?.x ?? 20, y: inp?.y ?? 20, config: { note: lab.concept ? "Có ảnh concept gốc: hỏi người dùng gửi ảnh trong chat" : "Không có concept, làm từ ý tưởng" } };
-  const nodes: Node[] = [first];
-  if (inp) ids.set(inp.id, first.id);
-  const edges: Architecture["edges"] = [];
-  for (const s of path) {
-    const n: Node =
-      s.kind === "output"
-        ? { id: nid(), type: "output.asset", label: s.title.slice(0, 40), x: s.x, y: s.y, config: { dir: lab.dir } }
-        : s.kind === "gate"
-          ? { id: nid(), type: "gate.command", label: s.title.slice(0, 40), x: s.x, y: s.y, config: { command: s.how, retries: String(s.retries || 2) } }
-          : s.kind === "judge"
-            ? { id: nid(), type: "gate.render", label: s.title.slice(0, 40), x: s.x, y: s.y, config: { min: String(s.min), retries: String(s.retries || 2) } }
-            : s.kind === "review"
-              ? { id: nid(), type: "human.review", label: s.title.slice(0, 40), x: s.x, y: s.y, config: { what: s.how || s.title } }
-              : { id: nid(), type: "agent.custom", label: s.title.slice(0, 40), x: s.x, y: s.y, config: { note: `${who(s)}. ${s.mode === "free" ? "Tự chọn cách. Mục tiêu: " : ""}${s.how || s.title}${s.retries ? ` (tự sửa tối đa ${s.retries} lần)` : ""}` } };
-    nodes.push(n);
-    for (const p of parentsOf(lab, s.id)) {
-      const from = ids.get(p);
-      if (from) edges.push({ from, to: n.id });
-    }
-    let tail = n.id;
-    if (s.kind === "step" && s.review) {
-      const r: Node = { id: nid(), type: "human.review", label: `Duyệt: ${s.title}`.slice(0, 40), x: s.x + 40, y: s.y + 70, config: { what: s.title } };
-      nodes.push(r);
-      edges.push({ from: n.id, to: r.id });
-      tail = r.id;
-    }
-    ids.set(s.id, tail);
-  }
-  // Luật & bài học đi theo vào kiến trúc dưới dạng dặn thêm ở khối concept.
-  if (lab.rules.length || lab.done.trim()) first.config.note = [first.config.note, lab.done.trim() && `Tiêu chí hoàn thành: ${lab.done.trim()}`, lab.rules.length && `Luật: ${lab.rules.map((r) => r.text).join(" | ")}`].filter(Boolean).join("\n");
-  return addArchitecture({ name: name.trim() || `${lab.name} · ${path.at(-1)!.title}`, icon: "🏛️", nodes, edges });
-}
-
-// ---------- AI chỉnh đồ thị ----------
-
-const AI_SHAPE = `{"reply":"<1-3 câu tiếng Việt: đã đổi gì>","steps":[{"id":"<giữ id cũ nếu là hộp cũ>","kind":"input|step|gate|judge|review|output","title":"...","agent":"<một trong danh sách agent>","tools":["Blender"],"mode":"fixed|free","how":"<cách làm / tiêu chí kiểm / tiêu chí chấm, có thể gọi skill bằng /tên-skill>","retries":0,"review":false,"min":7}],"edges":[{"from":"<id>","to":"<id>"}]}`;
-
-/** Gọi Claude Code (claude -p) để tạo/sửa đồ thị theo prompt. Vị trí hộp mới do KMQ tự xếp. */
-async function aiEdit(lab: Lab, prompt: string): Promise<{ lab: Lab; reply: string }> {
-  const brief = {
-    goal: lab.goal,
-    concept: lab.concept ? "có ảnh concept gốc (người dùng gửi trong chat khi chạy)" : null,
-    tools: lab.tools,
-    steps: lab.steps.map(({ x, y, ...s }) => s),
-    edges: lab.edges,
-  };
-  const ask = `Bạn chỉnh một đồ thị workflow thử nghiệm làm asset game (KMQ). Đồ thị gồm hộp nối dây:
-- Đúng 1 hộp kind "input" (id giữ nguyên "${inputOf(lab)?.id ?? "input"}"), chỉ có dây đi ra.
-- Hộp "step" là một việc; agent là người chịu trách nhiệm (chọn trong: ${agentIds().join(", ")}; Bạn = người làm tay); tools là app agent điều khiển (chọn trong: ${lab.tools.join(", ")}, hoặc thêm mới).
-- Hộp "output" chỉ có dây đi vào; MỖI hộp output là một kết quả sẽ chạy thử. Cuối mỗi nhánh phải có output.
-- 1 hộp nối ra 2 hộp = rẽ nhánh (thử 2 cách). 2 hộp nối vào 1 hộp = 2 việc trước làm song song, xong cả hai mới làm hộp sau.
-- Không tạo vòng. Hộp mới đặt id ngắn mới (vd "n1"). Giữ nguyên id của hộp không đổi.
-- mode "free" = agent tự chọn cách, how là mục tiêu; "fixed" = làm đúng how.
-- Hộp kiểm: "gate" = cổng kiểm bằng máy (lint, lệnh, số liệu đo được); "judge" = chấm điểm theo tiêu chí trong how, agent chấm KHÁC agent làm, min = ngưỡng 1-10; "review" = dừng chờ người duyệt. Trượt kiểm thì quay lại hộp trước sửa (retries = số vòng).
-- Workflow tốt: mỗi hộp việc có gate hoặc judge phía sau, người duyệt chỉ ở điểm quyết định.
-
-Đồ thị hiện tại (JSON):
-${JSON.stringify(brief)}
-
-Yêu cầu của người dùng: ${prompt}
-
-Trả về DUY NHẤT một JSON (không markdown, không giải thích ngoài JSON) dạng:
-${AI_SHAPE}`;
-  const text = await new Promise<string>((resolve, reject) => {
-    // Windows cần shell để tìm claude.cmd; Linux/macOS chạy thẳng để kill() dừng đúng tiến trình claude.
-    const child = spawn("claude", ["-p", "--model", "sonnet", "--output-format", "text"], { shell: process.platform === "win32", windowsHide: true });
-    child.stdin.on("error", () => {}); // claude thoát sớm (không có trên PATH) → EPIPE, lỗi thật báo qua close/error
-    let out = "";
-    let err = "";
-    const timer = setTimeout(() => {
-      child.kill();
-      reject(new Error("AI trả lời quá 3 phút, thử lại với yêu cầu ngắn hơn."));
-    }, 180_000);
-    child.stdout.on("data", (b) => (out += b));
-    child.stderr.on("data", (b) => (err += b));
-    child.on("error", (e) => (clearTimeout(timer), reject(new Error(`Không chạy được claude CLI: ${e.message}`))));
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      if (code === 0) resolve(out);
-      else reject(new Error(`claude CLI lỗi (${code}): ${(err || out).slice(0, 300)}`));
-    });
-    child.stdin.end(ask);
-  });
-  const m = text.match(/\{[\s\S]*\}/);
-  if (!m) throw new Error(`AI không trả JSON: ${text.slice(0, 200)}`);
-  let raw: { reply?: string; steps?: Partial<LabStep>[]; edges?: LabEdge[] };
+const gateLog = (labId: string) => join(gatesLogDir, `${labId}.jsonl`);
+function readGates(labId: string): GateResult[] {
   try {
-    raw = JSON.parse(m[0]);
+    return readFileSync(gateLog(labId), "utf8")
+      .split(/\r?\n/)
+      .filter((l) => l.trim())
+      .flatMap((l) => {
+        try {
+          return [JSON.parse(l) as GateResult];
+        } catch {
+          return [];
+        }
+      });
   } catch {
-    throw new Error("AI trả JSON hỏng, thử lại.");
+    return [];
   }
-  const old = new Map(lab.steps.map((s) => [s.id, s]));
-  const agentsNow = agentIds();
-  const steps: LabStep[] = (raw.steps ?? [])
-    .filter((s) => s && typeof s.id === "string")
-    .map((s) => {
-      const o = old.get(s.id!);
-      const kind = (["input", "output", "gate", "judge", "review"] as const).find((k) => k === s.kind) ?? "step";
-      return {
-        id: s.id!,
-        kind,
-        x: o?.x ?? NaN,
-        y: o?.y ?? NaN,
-        title: String(s.title ?? o?.title ?? "Bước"),
-        agent: agentsNow.includes(String(s.agent)) ? String(s.agent) : (o?.agent ?? "Claude"),
-        tools: Array.isArray(s.tools) ? s.tools.map(String) : (o?.tools ?? []),
-        mode: s.mode === "free" ? "free" : "fixed",
-        how: String(s.how ?? o?.how ?? ""),
-        retries: Math.max(0, Math.min(5, Number(s.retries) || 0)),
-        review: !!s.review,
-        min: Math.max(1, Math.min(10, Number(s.min) || o?.min || 7)),
-      };
-    });
-  if (!steps.some((s) => s.kind === "input")) steps.unshift(inputOf(lab) ?? inputBox());
-  const ids = new Set(steps.map((s) => s.id));
-  const edges = (raw.edges ?? []).filter((e) => e && ids.has(e.from) && ids.has(e.to) && e.from !== e.to);
-  placeNew(steps, edges);
-  const tools = [...new Set([...lab.tools, ...steps.flatMap((s) => s.tools)])];
-  return { lab: { ...lab, steps, edges, tools }, reply: String(raw.reply ?? "Đã cập nhật đồ thị.") };
+}
+function gatesByStep(labId: string): Record<string, GateResult[]> {
+  const out: Record<string, GateResult[]> = {};
+  for (const g of readGates(labId).reverse()) {
+    const a = (out[g.step] ??= []);
+    if (a.length < 8) a.push(g);
+  }
+  return out;
 }
 
-// ---------- templates ----------
-
-function blank(name: string): Lab {
-  return { id: randomUUID().slice(0, 8), name, icon: "🧪", goal: "", input: "", concept: false, project: "", dirMode: "auto", dir: "", tools: [...DEFAULT_TOOLS], ...fromTree([]), skill: "", done: "", rules: [], rev: 1 };
+/** Server chạy lệnh của 🚦, ghi kết quả. Đếm số lần trượt liên tiếp theo người gọi; quá số lần sửa thì bắt dừng báo người dùng. */
+async function runLabGate(labId: string, stepId: string, file: string, by: string, force = false, box = "", v = 0): Promise<GateResult> {
+  const lab = read().labs.find((l) => l.id === labId);
+  if (!lab) throw new Error("Không thấy test tree.");
+  const s = lab.steps.find((x) => x.id === stepId);
+  if (!s) throw new Error(`Không thấy hộp "${stepId}". Gọi kmq_tree_read để xem id.`);
+  if (s.kind !== "check") throw new Error(`"${s.title}" không phải 🚦 kiểm máy.`);
+  if (!s.command.trim()) throw new Error(`🚦 "${s.title}" chưa có lệnh. Viết script trong project rồi gắn vào trường command (kmq_tree_update).`);
+  const prev = readGates(labId).filter((g) => g.step === stepId && g.by === by);
+  const lastPass = prev.map((g) => g.passed).lastIndexOf(true);
+  const fails = prev.length - 1 - lastPass;
+  const max = Math.max(1, s.retries + 1);
+  if (!force && fails >= max)
+    throw new Error(`🚦 "${s.title}" đã trượt ${fails}/${max} lần cho phép. DỪNG, báo người dùng kết quả đo và hỏi hướng xử lý (đánh số lựa chọn). Không tự hạ tiêu chí.`);
+  let passed = false;
+  let summary = "";
+  let raw = "";
+  try {
+    ({ passed, summary, raw } = await runGate(s.command, { file, project: workDir(lab), out: outDir(lab) }));
+  } catch (e) {
+    summary = e instanceof Error ? e.message : String(e);
+    raw = summary;
+  }
+  const res: GateResult = { step: stepId, passed, summary: summary.slice(0, 1500), attempt: fails + 1, file, by, at: new Date().toISOString(), raw, box, v };
+  mkdirSync(gatesLogDir, { recursive: true });
+  appendFileSync(gateLog(labId), JSON.stringify(res) + "\n", "utf8");
+  return res;
 }
 
-/** Mẫu trống: bước concept (có ảnh thì dùng, chưa có thì vẽ từ ý tưởng) → một hộp đầu ra. */
-function starter(name: string): Lab {
-  const lab = blank(name);
-  const c = randomUUID().slice(0, 8);
-  Object.assign(lab, fromTree([
-    { id: c, parent: null, kind: "step", title: "Concept", agent: "Codex", tools: [], mode: "free", how: "Có ảnh concept thì dùng; chưa có thì vẽ concept từ mục tiêu", retries: 1, review: true },
-    { id: randomUUID().slice(0, 8), parent: c, kind: "output", title: "Kết quả A", agent: "Claude", tools: [], mode: "fixed", how: "", retries: 0, review: false },
-  ]));
-  return lab;
-}
+const gateReply = (s: LabStep | undefined, r: GateResult) => {
+  const max = Math.max(1, (s?.retries ?? 2) + 1);
+  const head = r.passed ? `KIỂM QUA ✓ (${s?.title ?? r.step})` : `KIỂM TRƯỢT ✗ (${s?.title ?? r.step}, lần ${r.attempt}/${max})`;
+  const next = r.passed ? "Đi tiếp." : r.attempt >= max ? "Hết số lần sửa: DỪNG, báo người dùng số đo và hỏi hướng xử lý." : "Sửa đúng chỗ trượt, lưu file, rồi gọi lại kmq_gate_run.";
+  return `${head}\n${r.summary}\n${next}\n--- output ---\n${r.raw.slice(-1500)}`;
+};
 
-/** Cây 3 option xe02 đã chạy, kèm kết quả thật để bản đồ điểm yếu có số liệu ngay. */
-function xe02(name: string): { lab: Lab; runs: LabRun[]; logs: Record<string, object[]> } {
-  const lab = blank(name || "Xe pháo xe02");
-  lab.icon = "🚚";
-  lab.goal = "Prop midpoly vẽ tay stylized khớp concept (khối, chi tiết, chất sơn mờ), bánh và nòng pháo tách riêng, pivot đúng, chạy được trong Unity.";
-  lab.concept = true;
-  const S = (id: string, parent: string | null, lane: string, title: string, how: string, retries = 0, review = false): TreeStep => ({
-    id, parent, kind: "step", title, how, mode: "fixed", retries, review,
-    agent: AGENT_IDS.includes(lane) ? lane : "Claude",
-    tools: AGENT_IDS.includes(lane) ? [] : [lane === "Painter" ? "Substance Painter" : lane],
+// ---------- kiểm công cụ ----------
+
+/** Công cụ đang có: MCP server đã cài, provider đang bật, Blender. Trả từng thứ cần dùng: có / thiếu. */
+function toolsCheck(needs: string[]): string {
+  const mcps = catalog().filter((e) => !e.disabled).map((e) => e.name);
+  const down = new Set(downServers());
+  const provs = accountsLike().map((p) => p.label);
+  const blender = blenderExe();
+  const have = [...mcps.map((m) => `MCP ${m}${down.has(m) ? " (đang lỗi)" : ""}`), ...provs.map((p) => `agent ${p}`), ...(blender ? [`Blender (${blender})`] : [])];
+  const norm = (x: string) => x.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const lines = needs.map((n) => {
+    const k = norm(n);
+    const hit = have.find((h) => norm(h).includes(k) || (k.length > 3 && k.includes(norm(h.replace(/^(MCP|agent) /, "").split(" ")[0]))));
+    return hit ? `✅ ${n} — có: ${hit}` : `❌ ${n} — chưa thấy (cần cài/bật; KHÔNG tự cài, hỏi người dùng)`;
   });
-  const O = (id: string, parent: string, title: string): TreeStep => ({ id, parent, kind: "output", title, how: "", agent: "Claude", tools: [], mode: "fixed", retries: 0, review: false });
-  Object.assign(lab, fromTree([
-    S("split", null, "Claude", "Tách bộ phận", "Liệt kê bộ phận, đối xứng, bộ phận chuyển động", 0, true),
-    S("o1_mesh", "split", "Blender", "Dựng tay bằng script", "Script Blender ghép khối theo concept", 2),
-    S("o1_uv", "o1_mesh", "Blender", "UV", "Unwrap trong Blender, lint midpoly_handpaint", 2),
-    S("o1_bake", "o1_uv", "Painter", "Bake", "Bake normal/AO/curvature trong Painter"),
-    S("o1_paint", "o1_bake", "Painter", "Tô màu bằng script", "Màu phẳng theo ID + AO/curvature (Painter 8.1 không có API layer)", 2),
-    S("o1_unity", "o1_paint", "Unity", "Đưa vào Unity", "Import, material, Game View", 2, true),
-    S("o2_tripo", "split", "Tripo", "Tripo từ 1 ảnh concept", "Đưa thẳng concept lên Tripo làm bản high"),
-    S("o2_low", "o2_tripo", "Blender", "Dựng low theo khối Tripo", "Dựng lại low, tách bánh/pháo", 2),
-    S("o2_bake", "o2_low", "Painter", "Bake high→low", "Bake trong Painter"),
-    S("o2_paint", "o2_bake", "Painter", "Tô màu bằng script", "Màu ID + độ sâu từ bake high", 2),
-    S("o3_views", "split", "Codex", "Render 4 góc cho Tripo", "Skill renanhfortripo: trước/sau/trái/phải đồng nhất", 1),
-    S("o3_tripo", "o3_views", "Tripo", "Tripo multiview Smart Mesh", "Gắn 4 ảnh, chế độ Smart Mesh, 1 lần tạo"),
-    S("o3_fix", "o3_tripo", "Blender", "Sửa lưới game-ready", "Skill game-ready-mesh: tách bánh/pháo, pivot", 2),
-    S("o3_uv", "o3_fix", "Blender", "UV tối ưu", "Seam hợp lý, TD đều, không UV (0,0)", 2),
-    S("o3_bake", "o3_uv", "Painter", "Bake", "Bake trong Painter"),
-    S("o3_paint", "o3_bake", "Blender", "Chiếu 4 ảnh lên UV", "Chiếu ảnh view lên UV mới + AO/curvature", 2, true),
-    O("out1", "o1_unity", "Option 1"),
-    O("out2", "o2_paint", "Option 2"),
-    O("out3", "o3_paint", "Option 3"),
-  ]));
-  const at = new Date().toISOString();
-  const R = (step: string, status: string, attempts: number, score: number | null, note: string, image: string | null = null) => ({ step, status, attempts, score, note, image, at });
-  const base = "E:/AI_nghiencuu/KMQ_KienTruc";
-  const runs: LabRun[] = [
-    { id: randomUUID().slice(0, 8), labId: lab.id, leaf: "out1", agentId: "7d04db4b-300e-4c38-9adf-1a064e749342", at, input: lab.input, from: null, reuse: null, score: null, comment: "Option 1: mép cứng, thiếu chi tiết, texture phẳng", dir: `${base}/output/xe02_hop_scifi`, label: "Option 1" },
-    { id: randomUUID().slice(0, 8), labId: lab.id, leaf: "out2", agentId: "3e473866-d50f-4c02-b0e7-e605b2b1362c", at, input: lab.input, from: null, reuse: null, score: null, comment: "Option 2: nhiều chi tiết hơn nhưng texture loang, bánh sai chỗ", dir: `${base}/work_opt2`, label: "Option 2" },
-    { id: randomUUID().slice(0, 8), labId: lab.id, leaf: "out3", agentId: "9d120867-e299-497b-82a3-bf7dcf534427", at, input: lab.input, from: null, reuse: null, score: null, comment: "Option 3: đúng bố cục nhất, bề mặt bóng như crôm, cột nhọn, bánh nhỏ", dir: `${base}/work_opt3`, label: "Option 3" },
-  ];
-  const logs: Record<string, object[]> = {
-    [runs[0].id]: [
-      R("split", "ok", 1, null, "12 bộ phận, người dùng duyệt"),
-      R("o1_mesh", "retry", 3, 7.5, "So hình khối đạt lần 3 (4 → 6 → 7.5). Mép cứng, thiếu chi tiết", `${base}/output/xe02_hop_scifi/review/a3_sheet.png`),
-      R("o1_uv", "ok", 1, null, "Lint 0 lỗi, 6396 tris; lọt lỗi UV (0,0) do bevel sau UV", `${base}/output/xe02_hop_scifi/review/xe02_uv_layout.png`),
-      R("o1_bake", "ok", 1, null, "Bake 6 map 1024"),
-      R("o1_paint", "fail", 1, 6, "Không dùng được smart material (Painter 8.1 không có API layer); tô script nên phẳng. Agent tự chấm 7.5, người dùng: chưa đạt", `${base}/output/xe02_hop_scifi/review/t1_sheet.png`),
-      R("o1_unity", "ok", 1, null, "Console sạch, Game View đúng hướng", `${base}/output/xe02_hop_scifi/review/xe02_final_review.png`),
-    ],
-    [runs[1].id]: [
-      R("split", "ok", 1, null, "Dùng lại danh sách bộ phận option 1"),
-      R("o2_tripo", "ok", 1, null, "1 lần tạo, 55 credit. Tripo tự đoán mặt hông/sau nên bánh sai chỗ"),
-      R("o2_low", "retry", 3, 7, "So hình khối Codex 6 → 6 → 7 (agent tự hạ ngưỡng xuống 7). Lint sai TD 2 lần", `${base}/work_opt2/renders/low2_q34.png`),
-      R("o2_bake", "ok", 1, null, "Bake qua alg.baking"),
-      R("o2_paint", "fail", 3, 4, "Codex 6/6/4, 7/6/4, 6/6/4: texture loang, vệt tam giác, bánh đè băng rôn, chi tiết chưa tinh", `${base}/work_opt2/renders/tex_q34.png`),
-    ],
-    [runs[2].id]: [
-      R("split", "ok", 1, null, "Dùng lại danh sách bộ phận"),
-      R("o3_views", "ok", 1, null, "4 ảnh đồng nhất, bánh hai hông, pháo sau"),
-      R("o3_tripo", "ok", 1, null, "Multiview Smart Mesh, 1 lần tạo"),
-      R("o3_fix", "retry", 2, 7, "Đầu cột quá nhọn, bánh nhỏ (lỗi từ mesh Tripo)"),
-      R("o3_uv", "ok", 1, null, "UV mới"),
-      R("o3_bake", "retry", 2, null, "Painter crash 1 lần khi bake, làm lại"),
-      R("o3_paint", "fail", 2, 6, "Bóng như crôm, trắng cháy, cam loang, logo nhòe. Agent tự chấm 8/7/7, Codex chê; người dùng: chưa đạt", `${base}/output/xe02_hop_scifi_opt3/compare_concept_opt1_opt2_opt3.png`),
-    ],
-  };
-  return { lab, runs, logs };
+  return `${lines.length ? lines.join("\n") + "\n\n" : ""}Đang có: ${have.join(", ") || "(không thấy gì)"}`;
 }
 
-// ---------- chat sửa tree ----------
+// ---------- hướng dẫn chat ----------
 
-export const STALE = "Test tree vừa được chat sửa, đã tải bản mới. Sửa lại thay đổi vừa rồi nếu cần.";
+const ruleLine = (r: LabRule, lab: Lab) => `- ${r.status === "trial" ? "🧪 (đang thử) " : "📜 "}${r.text}${r.steps.length ? `  [áp cho: ${r.steps.map((id) => lab.steps.find((s) => s.id === id)?.title.slice(0, 30) ?? id).join(", ")}]` : ""}`;
+const rulesText = (lab: Lab) => {
+  const rs = lab.rules.filter((r) => r.status === "trial" || r.status === "active");
+  return rs.length ? `BÀI HỌC & LUẬT (bắt buộc theo):\n${rs.map((r) => ruleLine(r, lab)).join("\n")}\n` : "";
+};
 
-/** Chat này gắn với tree nào: gắn tay (bảng rời) hoặc chat chạy thử của tree. */
-function labOfAgent(d: StoreFile, agentId: string): Lab | undefined {
-  const id = d.links?.[agentId] ?? d.runs.find((r) => r.agentId === agentId)?.labId;
-  return id ? d.labs.find((l) => l.id === id) : undefined;
+/** Cách chat làm việc với tree. Đi từng mục tiêu, chắc mới đi tiếp. */
+const COMPANION = `CÁCH LÀM VIỆC VỚI TEST TREE — đi từ con số 0 tới workflow tự động, TỪNG MỤC TIÊU MỘT. Mọi việc diễn ra trong chat; bảng cạnh chat để người dùng xem, sửa hộp, bấm A/B và 🔒 chốt.
+
+6 loại hộp (gọi đúng tên này khi nói với người dùng):
+🎯 Mục tiêu (goal) — một câu ngắn người dùng nói + "đạt khi". Mỗi mục tiêu là một chặng.
+🧪 Cách thử (try) — một phương án: ai làm (who), agent, công cụ (tools), cách làm (how), chi phí (cost).
+🚦 Kiểm máy (check) — script đo bằng số, server chạy qua kmq_gate_run.
+⚖️ So (compare) — 2 bản (a, b) cạnh concept cùng góc; AI ghi gợi ý (aiPick, aiWhy), NGƯỜI bấm A/B là quyết.
+🔒 Đã chốt (lock) — bản tốt nhất + công thức (from = 🧪 thắng). Đầu vào của mục tiêu sau. CHỈ người chốt.
+⛔ Tắc (stuck) — hết hạn mức (limit của 🎯) mà chưa đạt: lý do + đề xuất (thường: chuyển cho người làm 🤝/👤).
+Dây (gọn, không lằng nhằng): 🎯 → các 🧪 (song song) · 🎯 → 🚦 → ⚖️ → 🔒 → 🎯 chặng sau. Dây A/B → ⚖️ bảng TỰ VẼ theo a/b, không connect. KHÔNG nối 🧪 → 🧪, KHÔNG nối 🧪 → 🚦 (server từ chối).
+- Sửa tiếp CÙNG cách làm (v2, v3…) = PHIÊN BẢN trong chính hộp đó: kmq_box_result newVersion:true + change ("đổi sừng mái thành 1 mẫu nhân 4"). Chỉ thêm 🧪 mới khi đổi HẲN cách làm (nối từ 🎯).
+- MỖI CHẶNG MỘT ⚖️: so vòng mới thì update_box ⚖️ đó với a/b mới (av/bv = phiên bản, A và B có thể là 2 phiên bản của cùng 🧪); vòng cũ tự cất vào lịch sử của ⚖️.
+- 🚦 kiểm bản nào: kmq_gate_run với box (+ v) → bảng hiện huy hiệu 🚦 ✓/✗ trên 🧪 đó.
+- Cách thử bỏ hẳn: update_box dropped:true (vẽ mờ). Thua ở ⚖️ hoặc không phải bản chốt thì tự mờ.
+- 🔒 chỉ một dây vào (từ ⚖️). Người bấm chốt thì server tự gọn chặng.
+
+QUY TRÌNH MỖI CHẶNG:
+1. Mục tiêu: hỏi người dùng MỘT mục tiêu quan trọng nhất trước (ngắn, vd "ảnh concept đúng tỉ lệ, không méo chi tiết"). Bạn soạn nháp "đạt khi" (2-4 dòng kiểm được), họ gật hoặc sửa. Ghi 🎯. Chưa có đầu vào thì tạo 🔒 "Đầu vào" (concept, model mẫu…) state locked trước 🎯 đầu tiên. Không đoán trước cả chuỗi mục tiêu; với asset 3D có thể GỢI Ý thang: ảnh tham chiếu chuẩn → khối thô đúng tỉ lệ (blockout) → chi tiết từng module → lắp + hài hoà → sẵn sàng cho game.
+2. Phương án: đề xuất 2-3 🧪 (đánh số), mỗi cách ghi rõ ai làm, công cụ, chi phí. GỌI kmq_tools_check với các công cụ cần, báo ✅ có / ❌ thiếu (không tự cài). Hỏi người dùng đồng ý.
+3. Đồng ý thì vẽ hộp (kmq_tree_update): các 🧪 nối từ 🎯, 🚦 nếu đo được bằng máy, ⚖️ so, 🔒 nháp (state proposed). Rồi CHẠY: các 🧪 độc lập chạy song song (kmq_step_delegate cho từng cách, mỗi cách một chat; tool trả về ngay, bạn nhận tin "📦 …" khi xong — trong lúc chờ có thể kết thúc lượt). Mỗi 🧪 xong gọi kmq_box_result (status, file, image, note).
+4. Kiểm: 🚦 qua kmq_gate_run (không tự kết luận). So: đặt 2 bản cạnh concept CÙNG GÓC (ghép 1 ảnh), ghi aiPick + aiWhy vào ⚖️, nhờ người dùng bấm A/B trên bảng (hoặc nói trong chat). Luôn so với 🔒 tốt nhất đang có nếu có — không chấm điểm tuyệt đối 1-10.
+5. Chốt: bản thắng → cập nhật 🔒 (from = 🧪 thắng, fromV = phiên bản thắng, file, image, note = công thức ngắn), state proposed, mời người dùng bấm 🔒 Chốt. Người chốt rồi mới sang 🎯 sau (bạn sẽ nhận tin nhắn).
+6. Hết hạn mức (số 🧪 của chặng > limit, hoặc 🚦 trượt quá số lần) mà chưa đạt: tạo ⛔ với lý do + đề xuất, dừng hỏi người dùng.
+
+LUẬT:
+- KHÔNG TỰ NỚI TIÊU CHÍ: "đạt khi", hạn mức (limit) của 🎯, lệnh / ngưỡng / số lần sửa của 🚦 đã có thì bạn chỉ ĐỀ XUẤT (update_box kèm why) — server giữ ở trạng thái chờ, người dùng bấm Đồng ý trên bảng. Không tự hạ ngưỡng, không tự "căn lại" ảnh cho qua 🚦, không tự nâng hạn mức. Người dùng nói rõ đồng ý trong chat thì gọi lại với approved:true.
+- LỜI CHÊ = TIÊU CHÍ MỚI: mỗi lần người dùng chê hoặc nêu yêu cầu mới (vd "khối sừng chưa rõ", "4 góc phải giống nhau"), đề xuất thêm dòng "🆕 …" vào "đạt khi" của 🎯 (giữ các dòng cũ). Như vậy lần chạy tự động sau cũng kiểm điều đó.
+- 🚦 PHẢI BẮT ĐƯỢC LỖI THẬT: 🚦 luôn qua mà người dùng vẫn chê = 🚦 đang đo sai thứ. Điều người dùng chê mà đo được bằng máy (kích thước, số chi tiết, các chi tiết lặp có giống nhau không, tris…) thì đề xuất thêm vào lệnh 🚦 (script trong project, vd library/gates/). Việc bạn vừa kiểm bằng tay (cắt ảnh so, đo) cũng biến thành lệnh 🚦. Có sẵn: so các chi tiết lặp trong 1 ảnh giống nhau không: {blender} -b --python {kmq}/image/parts_alike.py -- {file} '{"boxes":[[x0,y0,x1,y1],...],"thr":0.7,"mirror":true}' (toạ độ pixel, gốc trên-trái; nên dùng trên ảnh bảng chi tiết / nhìn thẳng).
+- Mỗi lượt hỏi người dùng TỐI ĐA MỘT câu cần trả lời; lựa chọn đánh số 1, 2, 3. Có lựa chọn "chốt" thì ghi rõ "bấm 🔒 Chốt trên bảng".
+- Chặng đã 🔒 không được lùi: không sửa/xoá hộp của nó; mỗi lần làm chặng sau, chạy lại 🚦 của các chặng đã chốt trên bản mới (kiểm hồi quy).
+- Phần đã chốt là khối dùng lại: không dựng lại từ đầu.
+- Hộp người làm (who human/both): viết checklist ngắn rồi DỪNG chờ họ bấm "Tôi làm xong" (bạn nhận tin nhắn). both: AI làm nháp trước, sau khi người chỉnh thì ghi vào note người đã sửa gì.
+- Tốn credit/tiền (Tripo…): đọc giá thật trên nút trước, hỏi người dùng, không tự bấm.
+- Điều đáng nhớ (lỗi lặp, mẹo, số đo tốt) → add_rule status "trial" kèm scope. Người dùng chốt thành luật trên bảng.
+- Trả lời tiếng Việt, ngắn.
+- Mọi 🎯 đã 🔒 = workflow xong: báo người dùng, workflow nằm ở tab "Workflow tree" của KMQ, bấm "▶ Chạy tự động" để chạy lại cả chuỗi.`;
+
+function kickoffPrompt(lab: Lab, idea: string): string {
+  return `Chat này là TEST TREE "${lab.name}" (mã ${lab.id}). Dùng kmq_tree_read / kmq_tree_update để đọc và vẽ tree; người dùng thấy tree ở bảng cạnh chat.
+
+Ý tưởng: ${idea.trim() || "(chưa có)"}
+Thư mục làm việc: ${workDir(lab)}
+
+Lượt đầu: tóm tắt 2 dòng bạn hiểu (nếu có ý tưởng/ảnh), rồi hỏi người dùng MỤC TIÊU QUAN TRỌNG NHẤT đầu tiên (gợi ý 2-3 lựa chọn đánh số). Chưa vẽ cách thử khi chưa có mục tiêu.
+
+${COMPANION}`;
 }
+
+function delegatePrompt(lab: Lab, s: LabStep, note: string): string {
+  const g = goalOf(lab, s.id);
+  const handoff = join(outDir(lab), "steps", `${s.id}.md`);
+  const task =
+    s.kind === "compare"
+      ? `⚖️ SO 2 BẢN (bạn là người so độc lập, không phải người làm): A = ${lab.steps.find((x) => x.id === s.a)?.title ?? s.a}, B = ${lab.steps.find((x) => x.id === s.b)?.title ?? s.b}. Đặt cả hai cạnh concept CÙNG GÓC (ghép 1 ảnh), tiêu chí: ${s.how || "giống concept hơn, hài hoà hơn"}. Kết luận A / B / ngang nhau và vì sao (cụ thể, kèm số đo nếu có). Không chấm thang 1-10.`
+      : `🧪 CÁCH THỬ "${s.title}": ${s.how || s.title}${s.tools.length ? `. Công cụ: ${s.tools.join(", ")}` : ""}.`;
+  const skills = skillRefs(s.how);
+  return `Bạn làm MỘT hộp trong test tree "${lab.icon} ${lab.name}". Chat chính giao việc này và đang chờ bàn giao.
+
+Mục tiêu của chặng: ${g ? `${g.title}${g.done.trim() ? `\nĐạt khi:\n${g.done.trim()}` : ""}` : "(chưa rõ)"}
+${task}
+${skills.length ? `Gọi skill: ${skills.map((k) => "/" + k).join(", ")}.\n` : ""}${rulesText(lab)}
+Thư mục làm việc: ${workDir(lab)} · kết quả để trong ${join(outDir(lab), "steps", s.id)}/
+Từ chat chính: ${note || "(không có)"}
+
+Xong (hoặc không làm được), viết BÀN GIAO vào ${handoff}: đã làm gì, file kết quả (đường dẫn tuyệt đối), ảnh so concept, vấn đề còn lại. Tin nhắn cuối của bạn = đúng nội dung bàn giao. Không hỏi người dùng trừ khi bắt buộc (tốn credit, thiếu file). Không sửa test tree.`;
+}
+
+/** Workflow đã chốt hết → hướng dẫn cho chat chạy lại cả chuỗi. */
+function runPrompt(lab: Lab, input: string): string {
+  const goals = goalsInOrder(lab);
+  const stages = goals.map((g, i) => {
+    const st = stageOf(lab, g.id);
+    const lock = st.find((s) => s.kind === "lock" && s.state === "locked");
+    const win = lock?.from ? lab.steps.find((s) => s.id === lock.from) : undefined;
+    const fixes = win ? win.versions.slice(0, lock?.fromV || win.versions.length).filter((v) => v.change).map((v) => `v${v.n}: ${v.change}`) : [];
+    const checks = st.filter((s) => s.kind === "check" && s.command.trim());
+    return `CHẶNG ${i + 1}: 🎯 ${g.title}
+${g.done.trim() ? `   Đạt khi: ${g.done.trim().replace(/\n/g, "; ")}\n` : ""}   Cách làm đã chốt: ${win ? `${WHO[win.who].icon} ${win.who === "human" ? "NGƯỜI LÀM" : win.agent}${win.tools.length ? ` + ${win.tools.join(", ")}` : ""} — ${win.how || win.title}` : lock?.note || "(xem ghi chú bản chốt)"}
+${fixes.length ? `   Các lần sửa đã cần để đạt (làm luôn từ đầu): ${fixes.join("; ")}\n` : ""}${lock?.note ? `   Ghi chú bản chốt: ${lock.note}\n` : ""}${lock?.file ? `   Bản chốt lần thử (để so): ${lock.file}\n` : ""}${checks.map((c) => `   🚦 ${c.title}: gọi kmq_gate_run {"step":"${c.id}","file":"<file vừa làm>","labId":"${lab.id}"}`).join("\n")}${win?.who === "human" || win?.who === "both" ? "\n   Có phần NGƯỜI làm: viết checklist rồi DỪNG chờ người dùng." : ""}`;
+  });
+  return `Chạy WORKFLOW đã chốt "${lab.icon} ${lab.name}" cho một asset mới. Làm lần lượt từng chặng, đúng cách đã chốt, không tự đổi công cụ.
+${lab.goal ? `Mục đích: ${lab.goal}\n` : ""}Đầu vào: ${input.trim() || "hỏi người dùng gửi đầu vào (ảnh concept / model mẫu) rồi chờ."}
+Thư mục làm việc: ${workDir(lab)}
+
+${rulesText(lab)}
+${stages.join("\n\n")}
+
+- Mỗi chặng xong: ảnh kết quả cạnh concept + 🚦 qua thì đi tiếp. Trượt quá số lần cho phép thì DỪNG báo người dùng.
+- Không sửa test tree (workflow đã chốt). Tốn credit thì hỏi trước.
+- Cuối cùng: tóm tắt từng chặng (đạt/không, file), chặng nào yếu nhất.`;
+}
+
+// ---------- chat ↔ tree ----------
 
 function pickLab(d: StoreFile, agentId: string, labId?: string): Lab {
-  const lab = labId ? d.labs.find((l) => l.id === labId || l.name === labId) : labOfAgent(d, agentId);
+  const id = labId ?? d.links[agentId];
+  const lab = id ? d.labs.find((l) => l.id === id || l.name === id) : undefined;
   if (!lab)
     throw new Error(
       labId
         ? `Không thấy test tree "${labId}". Có: ${d.labs.map((l) => `${l.name} (${l.id})`).join(", ") || "chưa có"}.`
-        : `Chat này chưa gắn test tree. Hỏi người dùng gắn tree nào (mở bảng "Test tree" cạnh chat, hoặc gọi kmq_tree_link). Có: ${d.labs.map((l) => `${l.name} (${l.id})`).join(", ") || "chưa có"}.`,
+        : `Chat này chưa gắn test tree. Gọi kmq_tree_new (tạo mới) hoặc kmq_tree_link (gắn tree có sẵn). Có: ${d.labs.map((l) => `${l.name} (${l.id})`).join(", ") || "chưa có"}.`,
     );
   return lab;
 }
 
+/** Chat chính của tree (gắn gần nhất) để báo khi người bấm trên bảng. */
+const mainChat = (d: StoreFile, labId: string) => Object.entries(d.links).filter(([, l]) => l === labId).map(([a]) => a).at(-1);
+
+function blank(name: string, project: string): Lab {
+  return { id: randomUUID().slice(0, 8), name: name.trim() || "Tree mới", icon: "🌱", goal: "", project: project.trim() && existsSync(project.trim()) ? project.trim() : "", steps: [], edges: [], rules: [], rev: 1 };
+}
+
+function accountsLike(): { id: string; label: string }[] {
+  const cfg = readJson<{ agents?: { providers?: Record<string, { label?: string; enabled?: boolean }> } }>(join(paseoHome, "config.json"), {});
+  const ps = cfg.agents?.providers ?? {};
+  const out = [{ id: "claude", label: "Claude" }, { id: "codex", label: "Codex" }].filter((x) => ps[x.id]?.enabled !== false);
+  for (const [id, p] of Object.entries(ps)) if (p.enabled !== false && !out.some((x) => x.id === id)) out.push({ id, label: p.label ?? id });
+  return out;
+}
+
+/** Chat KMQ tự mở chạy không cần bấm cấp quyền từng lệnh: Claude "auto", Codex "auto-review". */
+function autoMode(provider: string): string | undefined {
+  const fam = provider.split("/")[0];
+  if (fam.startsWith("claude")) return "auto";
+  if (fam.startsWith("codex")) return "auto-review";
+  return undefined;
+}
+
+async function providerFor(paseo: PaseoApi, agentName: string): Promise<string> {
+  if (agentName === "Claude" || agentName === "Bạn") return PROVIDERS[0];
+  const want = agentName.toLowerCase();
+  for (const p of accountsLike().filter((p) => p.label.toLowerCase() === want || p.id.toLowerCase() === want || providerFamily(p.id) === want)) {
+    try {
+      const r = (await paseo.providers.listModels(p.id as never)) as { models?: { id?: string; isSelectable?: boolean }[] };
+      const m = (r.models ?? []).find((x) => typeof x.id === "string" && x.isSelectable !== false);
+      if (m?.id) return `${p.id}/${m.id}`;
+    } catch {
+      /* thử provider kế */
+    }
+  }
+  throw new Error(`Không thấy provider cho "${agentName}" trong Paseo. Bật provider đó, hoặc đổi agent của hộp.`);
+}
+
+async function newChat(paseo: PaseoApi, lab: Lab, title: string, prompt: string, provider = PROVIDERS[0]): Promise<string> {
+  const agent = await paseo.agents.create({ cwd: workDir(lab), title: title.slice(0, 80), config: { provider, modeId: autoMode(provider) }, prompt });
+  return agent.id;
+}
+
+/** Nhắn chat: đang chạy thì chèn vào lượt hiện tại (không ngắt việc đang làm). */
+const notify = (paseo: PaseoApi, agentId: string, msg: string) =>
+  paseo.agents
+    .ref(agentId)
+    .send(msg, { activeTurnBehavior: "steer" })
+    .catch((e: unknown) => console.error("kmq: báo chat", e));
+
+/** Chat được giao một hộp thì không sửa tree (chỉ chat chính sửa, tránh hai chat ghi đè nhau). */
+function noDelegate(agentId: string): void {
+  const g = read().delegates[agentId];
+  if (g) throw new Error(`Chat này chỉ được giao làm hộp "${g.step}". Không sửa test tree: viết BÀN GIAO rồi kết thúc, chat chính sẽ ghi kết quả.`);
+}
+
 const text = (v: unknown) => ({ text: typeof v === "string" ? v : JSON.stringify(v) });
 const fail = (e: unknown) => ({ text: e instanceof Error ? e.message : String(e), isError: true });
+const chatName = (agent: { id: string; title?: string | null }) => `chat: ${(agent.title ?? agent.id.slice(0, 8)).slice(0, 40)}`;
 
 const treeTools = [
   defineAgentTool({
     name: "kmq_tree_read",
     title: "Đọc test tree",
-    description:
-      "Đọc test tree (workflow thử nghiệm KMQ) gắn với chat này: mục tiêu, tiêu chí hoàn thành, luật & bài học, các hộp (id, loại, agent, công cụ, cách làm) và dây nối. Gọi trước khi sửa để có id.",
+    description: "Đọc test tree gắn với chat này: các chặng (🎯 mục tiêu và trạng thái), mọi hộp (id, loại, ai làm, kết quả), dây, bài học. Kèm hướng dẫn làm việc. Gọi trước khi sửa để có id.",
     input: z.object({ labId: z.string().optional().describe("Bỏ trống = tree gắn với chat này") }),
     execute: ({ labId }, { agent }) => {
       try {
-        const d = read();
-        const lab = pickLab(d, agent.id, labId);
-        return text(JSON.stringify(brief(lab)));
+        const lab = pickLab(read(), agent.id, labId);
+        return text(`${JSON.stringify(brief(lab))}\n\n${COMPANION}`);
       } catch (e) {
         return fail(e);
       }
@@ -873,26 +580,192 @@ const treeTools = [
   }),
   defineAgentTool({
     name: "kmq_tree_update",
-    title: "Cập nhật test tree",
+    title: "Sửa test tree",
     description:
-      "Sửa test tree gắn với chat này khi người dùng bảo cập nhật/chốt vào test tree (hoặc đồng ý đề xuất sửa của bạn). Lệnh: thêm/sửa/xoá hộp (step việc, gate cổng kiểm máy, judge chấm điểm bởi agent khác, review người duyệt, output đầu ra), nối/gỡ dây, sửa mục tiêu/tiêu chí hoàn thành, thêm/sửa/xoá luật & bài học. Thay đổi hiện ngay trên bảng Test tree; người dùng hoàn tác được.",
+      "Vẽ/sửa test tree gắn với chat này: thêm/sửa/xoá hộp (🎯 goal, 🧪 try, 🚦 check, ⚖️ compare, 🔒 lock, ⛔ stuck), nối dây, ghi bài học. Bảng cạnh chat đổi ngay; người dùng hoàn tác được. Chặng đã 🔒 thì không sửa được.",
     input: z.object({
       labId: z.string().optional(),
-      summary: z.string().describe("1 câu tiếng Việt: sửa gì và vì sao (hiện trong lịch sử)"),
+      summary: z.string().describe("1 câu tiếng Việt: sửa gì và vì sao"),
       ops: z.array(TreeOp).min(1),
     }),
     execute: ({ labId, summary, ops }, { agent }) => {
       try {
-        let out: Lab | null = null;
+        noDelegate(agent.id);
+      } catch (e) {
+        return fail(e);
+      }
+      try {
+        const lab0 = pickLab(read(), agent.id, labId);
         let did: string[] = [];
-        update((d) => {
-          const lab = pickLab(d, agent.id, labId);
-          const r = applyOps(lab, ops, `chat: ${agent.title ?? agent.id.slice(0, 8)}`, agentIds());
+        const out = edit(lab0.id, chatName(agent), summary, (lab) => {
+          const r = applyOps(lab, ops, chatName(agent), agentIds());
           did = r.did;
-          out = commit(d, r.lab, `chat: ${(agent.title ?? agent.id.slice(0, 8)).slice(0, 40)}`, summary || did.join(", "));
+          return r.lab;
         });
-        syncLabSkill(out!);
-        return text(`Đã cập nhật test tree "${out!.name}" (phiên bản ${out!.rev}): ${did.join("; ")}.\n${JSON.stringify(brief(out!))}`);
+        return text(`Đã cập nhật "${out.name}" (bản ${out.rev}): ${did.join("; ")}.\n${JSON.stringify(brief(out))}`);
+      } catch (e) {
+        return fail(e);
+      }
+    },
+  }),
+  defineAgentTool({
+    name: "kmq_box_result",
+    title: "Ghi kết quả một hộp",
+    description: "Ghi kết quả khi một 🧪 cách thử đang làm / xong / hỏng / chờ người (hoặc cập nhật file/ảnh của 🔒 nháp). Bảng tô hộp đang làm và hiện ảnh kết quả. Gọi khi BẮT ĐẦU (status doing) và khi XONG mỗi hộp.",
+    input: z.object({
+      box: z.string().describe("id hộp"),
+      status: z.enum(["doing", "done", "fail", "wait"]).describe("doing = đang làm; done = xong; fail = không làm được; wait = chờ người làm/chỉnh"),
+      file: z.string().default("").describe("File kết quả (đường dẫn tuyệt đối)"),
+      image: z.string().default("").describe("Ảnh kết quả, tốt nhất ghép cạnh concept cùng góc"),
+      note: z.string().default("").describe("Ngắn: làm gì, số đo, lỗi gì, người sửa gì"),
+      newVersion: z.boolean().default(false).describe("true = SỬA TIẾP cùng cách làm (v2, v3…): thêm phiên bản vào chính hộp này thay vì thêm hộp 🧪 mới. Bản cũ vẫn giữ để so"),
+      change: z.string().default("").describe("Với newVersion: bản này đổi gì so với bản trước, 1 câu"),
+      labId: z.string().optional(),
+    }),
+    execute: ({ box, status, file, image, note, newVersion, change, labId }, { agent }) => {
+      try {
+        noDelegate(agent.id);
+      } catch (e) {
+        return fail(e);
+      }
+      try {
+        const lab0 = pickLab(read(), agent.id, labId);
+        const out = edit(lab0.id, chatName(agent), "", (lab) => {
+          const s = lab.steps.find((x) => x.id === box);
+          if (!s) throw new Error(`Không thấy hộp "${box}". Gọi kmq_tree_read để xem id.`);
+          if (s.kind !== "try" && !(s.kind === "lock" && s.state !== "locked")) throw new Error(`Hộp ${KINDS[s.kind].icon} "${s.title}" không ghi kết quả bằng tool này (chỉ 🧪 và 🔒 nháp). ⚖️: kmq_tree_update aiPick/aiWhy; 🚦: kmq_gate_run.`);
+          const g = goalOf(lab, s.id);
+          if (g && goalState(lab, g.id) === "locked") throw new Error(`Chặng "${g.title}" đã 🔒 chốt, không ghi đè được.`);
+          const now = new Date().toISOString();
+          if (s.kind === "try" && newVersion) {
+            if (!s.versions.length && (s.file || s.image || s.status)) s.versions.push({ n: 1, change: "", status: s.status, file: s.file, image: s.image, note: s.note, at: s.at });
+            s.file = file;
+            s.image = image;
+            s.note = note.slice(0, 1200);
+            s.versions.push({ n: s.versions.length + 1, change: change.slice(0, 300), status, file, image, note: s.note, at: now });
+            s.dropped = false;
+          } else {
+            if (file) s.file = file;
+            if (image) s.image = image;
+            if (note) s.note = note.slice(0, 1200);
+            const v = s.versions.at(-1);
+            if (s.kind === "try" && v) Object.assign(v, { status, file: s.file, image: s.image, note: s.note, at: now });
+          }
+          if (s.kind === "try") s.status = status;
+          s.at = now;
+          return lab;
+        });
+        const s = out.steps.find((x) => x.id === box)!;
+        const g = goalOf(out, s.id);
+        const tries = g ? stageOf(out, g.id).filter((x) => x.kind === "try") : [];
+        return text(`Đã ghi ${KINDS[s.kind].icon} "${verName(out, s.id)}": ${status}.${g && tries.length > g.limit ? ` Chặng đã có ${tries.length}/${g.limit} cách thử — vượt hạn mức: nếu chưa đạt thì tạo ⛔ hoặc ĐỀ XUẤT nâng hạn mức (update_box 🎯 limit + why, chờ người dùng duyệt). Không tự làm tiếp.` : ""}`);
+      } catch (e) {
+        return fail(e);
+      }
+    },
+  }),
+  defineAgentTool({
+    name: "kmq_gate_run",
+    title: "Chạy 🚦 kiểm máy",
+    description: "Chạy hộp 🚦 kiểm máy của test tree trên một file: server chạy script, trả QUA/TRƯỢT kèm số đo và ghi log. Bắt buộc dùng, không tự kết luận. Lưu file trước khi gọi.",
+    input: z.object({
+      step: z.string().describe("id hộp 🚦"),
+      box: z.string().default("").describe("id 🧪 đang được kiểm: kết quả hiện thành huy hiệu 🚦 trên hộp đó (không nối dây 🧪 → 🚦)"),
+      v: z.number().default(0).describe("Phiên bản của 🧪 (0 = mới nhất)"),
+      file: z.string().default("").describe("File cần kiểm (.blend, .glb…). Rỗng = file của phiên bản box"),
+      labId: z.string().optional(),
+    }),
+    execute: async ({ step, box, v, file, labId }, { agent }) => {
+      try {
+        const lab = pickLab(read(), agent.id, labId);
+        const b = box ? lab.steps.find((x) => x.id === box) : undefined;
+        if (box && !b) throw new Error(`Không thấy hộp "${box}".`);
+        const ver = b ? v || b.versions.length : 0;
+        const f = file || (b ? versionOf(b, v).file || versionOf(b, v).image : "");
+        const res = await runLabGate(lab.id, step, f, chatName(agent), false, box, ver);
+        return { text: gateReply(lab.steps.find((x) => x.id === step), res), isError: !res.passed };
+      } catch (e) {
+        return fail(e);
+      }
+    },
+  }),
+  defineAgentTool({
+    name: "kmq_tools_check",
+    title: "Kiểm công cụ",
+    description: "Trước khi chạy các 🧪 cách thử: kiểm máy đã có đủ công cụ chưa (MCP server, agent Claude/Codex…, Blender). Trả ✅ có / ❌ thiếu cho từng thứ cần. Không tự cài thứ thiếu.",
+    input: z.object({ needs: z.array(z.string()).default([]).describe("Công cụ các cách thử cần, vd [\"Blender\",\"Tripo\",\"Codex\"]") }),
+    execute: ({ needs }) => text(toolsCheck(needs)),
+  }),
+  defineAgentTool({
+    name: "kmq_step_delegate",
+    title: "Giao một hộp cho chat riêng",
+    description:
+      "Mở chat riêng cho agent của hộp (🧪 cách thử, hoặc ⚖️ so bởi người ngoài) và TRẢ VỀ NGAY (không chặn). Khi chat đó xong, bạn nhận tin nhắn kèm BÀN GIAO. Gọi nhiều lần để chạy các cách thử song song; trong lúc chờ làm việc khác hoặc kết thúc lượt. Chat được giao không sửa được tree.",
+    input: z.object({
+      step: z.string().describe("id hộp 🧪 hoặc ⚖️"),
+      brief: z.string().default("").describe("Đầu vào cụ thể: file từ chặng trước, điều cần lưu ý, điều cần sửa (vd 'làm phiên bản mới: …')"),
+      labId: z.string().optional(),
+    }),
+    execute: async ({ step, brief: note, labId }, { agent: me, paseo }) => {
+      try {
+        noDelegate(me.id);
+        const lab = pickLab(read(), me.id, labId);
+        const s = lab.steps.find((x) => x.id === step);
+        if (!s) throw new Error(`Không thấy hộp "${step}".`);
+        if (s.kind !== "try" && s.kind !== "compare") throw new Error(`"${s.title}" không giao được (chỉ 🧪 và ⚖️).`);
+        if (s.who === "human") throw new Error(`"${s.title}" do người làm: viết checklist rồi chờ họ bấm "Tôi làm xong".`);
+        const busy = Object.entries(read().delegates).find(([, g]) => g.labId === lab.id && g.step === s.id);
+        if (busy) throw new Error(`Hộp "${s.title}" đang được chat ${busy[0].slice(0, 8)} làm. Chờ tin nhắn bàn giao.`);
+        mkdirSync(join(outDir(lab), "steps", s.id), { recursive: true });
+        const handoff = join(outDir(lab), "steps", `${s.id}.md`);
+        if (existsSync(handoff)) unlinkSync(handoff);
+        const provider = await providerFor(paseo, s.agent);
+        const id = await newChat(paseo, lab, `${KINDS[s.kind].icon} ${s.title} · ${lab.name}`, delegatePrompt(lab, s, note), provider);
+        update((d) => void (d.delegates[id] = { labId: lab.id, step: s.id, parent: me.id, at: new Date().toISOString() }));
+        if (s.kind === "try") edit(lab.id, chatName(me), "", (l) => (((l.steps.find((x) => x.id === s.id) ?? s).status = "doing"), l));
+        // Chờ ở nền: xong thì nhắn chat chính kèm bàn giao (chat chính không bị chặn, không bị hết giờ tool).
+        void (async () => {
+          let head = "";
+          let last = "";
+          try {
+            const res = await paseo.agents.ref(id).waitForFinish(3 * 60 * 60_000);
+            last = res.lastMessage ?? "";
+            head = res.status === "idle" ? "đã xong" : res.status === "permission" ? "đang CHỜ NGƯỜI DÙNG cấp quyền — nhắc họ mở chat đó" : res.status === "timeout" ? "chưa xong sau 3 giờ" : `lỗi: ${res.error ?? ""}`;
+          } catch (e) {
+            head = `không theo dõi được (${e instanceof Error ? e.message : String(e)})`;
+          }
+          const file = existsSync(handoff) ? readFileSync(handoff, "utf8").slice(0, 6000) : "";
+          update((d) => void delete d.delegates[id]);
+          await notify(paseo, me.id, `📦 Chat ${s.agent} (${id.slice(0, 8)}) làm hộp ${KINDS[s.kind].icon} "${s.title}" (mã ${s.id}) ${head}.\nBÀN GIAO:\n${file || last || "(trống)"}\n\nXem kết quả, ghi bằng kmq_box_result (sửa tiếp cùng cách thì newVersion:true), rồi làm tiếp.`);
+        })();
+        return text(`Đã giao ${KINDS[s.kind].icon} "${s.title}" cho chat ${s.agent} (${id.slice(0, 8)}). KHÔNG chờ: bạn sẽ nhận tin nhắn "📦 …" kèm bàn giao khi chat đó xong. Giao tiếp các hộp khác nếu cần, rồi báo người dùng đang chạy gì và kết thúc lượt.`);
+      } catch (e) {
+        return fail(e);
+      }
+    },
+  }),
+  defineAgentTool({
+    name: "kmq_tree_new",
+    title: "Tạo test tree mới",
+    description: "Người dùng muốn bắt đầu một test tree / workflow mới (vd \"tạo test tree cho xe tăng\"). Tạo tree trống, gắn vào chat này, trả hướng dẫn làm việc.",
+    input: z.object({
+      name: z.string().default(""),
+      idea: z.string().default(""),
+      project: z.string().default("").describe("Gốc project; bỏ trống = thư mục làm việc của chat"),
+    }),
+    execute: ({ name, idea, project }, { agent }) => {
+      try {
+        noDelegate(agent.id);
+      } catch (e) {
+        return fail(e);
+      }
+      try {
+        const lab = blank(name || idea.slice(0, 40), project || ((agent as { cwd?: string | null }).cwd ?? ""));
+        update((d) => {
+          d.labs.push(lab);
+          d.links[agent.id] = lab.id;
+        });
+        return text(`Đã tạo test tree "${lab.name}" (mã ${lab.id}) và gắn vào chat này.\n\nLÀM THEO HƯỚNG DẪN SAU:\n${kickoffPrompt(lab, idea)}`);
       } catch (e) {
         return fail(e);
       }
@@ -901,22 +774,20 @@ const treeTools = [
   defineAgentTool({
     name: "kmq_tree_link",
     title: "Gắn chat vào test tree",
-    description: "Gắn chat này vào một test tree theo tên hoặc id, khi người dùng bảo (vd \"gắn chat này vào test tree Xe pháo\"). Gọi không có labId để xem danh sách.",
+    description: "Gắn chat này vào một test tree theo tên hoặc id khi người dùng bảo. Gọi không có labId để xem danh sách.",
     input: z.object({ labId: z.string().optional() }),
     execute: ({ labId }, { agent }) => {
       try {
-        if (!labId) {
-          const d = read();
-          return text(d.labs.map((l) => `${l.icon} ${l.name} — id ${l.id}`).join("\n") || "Chưa có test tree nào.");
-        }
-        let linked: Lab | null = null;
-        update((d) => {
-          const lab = pickLab(d, agent.id, labId);
-          (d.links ??= {})[agent.id] = lab.id;
-          linked = lab;
-        });
-        dropChatProgress(agent.id, linked!.id);
-        return text(`Đã gắn chat vào test tree "${linked!.name}". Mở bảng "Test tree" cạnh chat để xem.`);
+        noDelegate(agent.id);
+      } catch (e) {
+        return fail(e);
+      }
+      try {
+        const d = read();
+        if (!labId) return text(d.labs.map((l) => `${l.icon} ${l.name} — id ${l.id}`).join("\n") || "Chưa có test tree nào.");
+        const lab = pickLab(d, agent.id, labId);
+        update((x) => void (x.links[agent.id] = lab.id));
+        return text(`Đã gắn chat vào test tree "${lab.name}".\n\n${COMPANION}`);
       } catch (e) {
         return fail(e);
       }
@@ -924,118 +795,213 @@ const treeTools = [
   }),
 ];
 
-/** Mọi chat Claude/Codex có tool đọc/sửa test tree; chưa gắn tree thì tool chỉ báo cách gắn. */
+/** Mọi chat Claude/Codex có tool test tree; chưa gắn tree thì tool chỉ báo cách gắn. */
 function injectTreeTools({ request }: { request: PluginBeforeRequests["agent.session_open"] }) {
   if (request.purpose !== "interactive") return;
-  const mine = treeTools;
   const have = new Set(request.tools.map((t) => t.name));
-  const add = mine.filter((t) => !have.has(t.name));
+  const add = treeTools.filter((t) => !have.has(t.name));
   if (!add.length) return;
   return { ...request, tools: [...request.tools, ...add] };
 }
 
 // ---------- wiring ----------
 
+export const STALE = "Test tree vừa được chat sửa, đã tải bản mới. Sửa lại thay đổi vừa rồi nếu cần.";
+
 export function contributeLab(server: PluginServerContext): () => void {
   server.handle(labOverviewRpc, () => overview());
   server.handle(labSaveRpc, ({ lab }) => {
-    if (!lab.name.trim()) throw new Error("Đặt tên cho thử nghiệm.");
-    const skill = lab.skill.trim();
-    if (skill && skillTaken(`lab:${lab.id}`, skill)) throw new Error(`Đã có skill tên "${skill}". Chọn tên khác.`);
+    if (!lab.name.trim()) throw new Error("Đặt tên cho tree.");
     const ids = new Set(lab.steps.map((s) => s.id));
-    const clean: Lab = { ...lab, name: lab.name.trim(), skill, edges: lab.edges.filter((e, i, a) => ids.has(e.from) && ids.has(e.to) && a.findIndex((x) => x.from === e.from && x.to === e.to) === i) };
-    const ov = update((d) => {
+    const clean: Lab = { ...lab, name: lab.name.trim(), edges: lab.edges.filter((e, i, a) => ids.has(e.from) && ids.has(e.to) && a.findIndex((x) => x.from === e.from && x.to === e.to) === i) };
+    return update((d) => {
       const i = d.labs.findIndex((x) => x.id === clean.id);
-      // Lưu trễ (debounce/AI) tới sau khi đã xoá thì bỏ qua, không hồi sinh thử nghiệm đã xoá.
-      if (i < 0) throw new Error("Thử nghiệm này đã bị xoá.");
-      // Chat vừa sửa tree sau lần bảng tải về: không ghi đè, bảng sẽ tải bản mới.
+      if (i < 0) throw new Error("Tree này đã bị xoá.");
       if ((clean.rev ?? 0) < (d.labs[i].rev ?? 0)) throw new Error(STALE);
-      // project chỉ đổi qua labMoveRpc / labSetProjectRpc: giữ giá trị trên server, bản nháp cũ không ghi đè được.
       const summary = diffText(d.labs[i], clean);
-      if (!summary) return;
-      commit(d, clean, "Bạn", summary);
+      if (summary) commit(d, clean, "Bạn", summary);
     });
-    syncLabSkill(ov.labs.find((l) => l.id === clean.id) ?? clean);
-    return ov;
   });
-  server.handle(labCreateRpc, ({ name, template }) => {
-    mkdirSync(runsDir, { recursive: true });
-    if (template === "xe02") {
-      const t = xe02(name.trim());
-      for (const [id, lines] of Object.entries(t.logs)) writeFileSync(logOf(id), lines.map((l) => JSON.stringify(l)).join("\n") + "\n", "utf8");
-      const ov = update((d) => {
-        d.labs.push(t.lab);
-        d.runs.push(...t.runs);
-      });
-      return { id: t.lab.id, overview: ov };
-    }
-    const lab = starter(name.trim() || "Thử nghiệm mới");
-    return { id: lab.id, overview: update((d) => void d.labs.push(lab)) };
-  });
-  // Đổi project thì đổi luôn thư mục output ghi trong skill.
-  const resync = (ov: LabOverview, ids?: Set<string>) => {
-    for (const l of ov.labs) if (!ids || ids.has(l.id)) syncLabSkill(l);
-    return ov;
-  };
   server.handle(labMoveRpc, ({ labId, project }) =>
-    resync(
-      update((d) => {
-        const l = d.labs.find((x) => x.id === labId);
-        if (!l) throw new Error("Thử nghiệm này đã bị xoá.");
-        l.project = project;
-      }),
-      new Set([labId]),
-    ),
+    update((d) => {
+      const l = d.labs.find((x) => x.id === labId);
+      if (!l) throw new Error("Tree này đã bị xoá.");
+      if (l.project !== project) dropTreeFile(l);
+      l.project = project;
+    }),
   );
   server.handle(labSetProjectRpc, ({ projectRoot, labIds }) => {
     const want = new Set(labIds);
-    return resync(update((d) => {
-      for (const l of d.labs) {
-        if (want.has(l.id)) l.project = projectRoot;
-        else if (l.project === projectRoot) l.project = "";
-      }
-    }));
-  });
-  server.handle(labDeleteRpc, ({ id }) => {
-    removeSkills(`lab:${id}`);
     return update((d) => {
-      d.labs = d.labs.filter((l) => l.id !== id);
-      d.runs = d.runs.filter((r) => r.labId !== id);
+      for (const l of d.labs) {
+        if (want.has(l.id)) {
+          if (l.project !== projectRoot) dropTreeFile(l);
+          l.project = projectRoot;
+        } else if (l.project === projectRoot) {
+          dropTreeFile(l);
+          l.project = "";
+        }
+      }
     });
   });
-  server.handle(labRunRpc, (input, ctx) => run(ctx.paseo, input));
-  server.handle(labPreviewRpc, ({ labId, leaf }) => {
-    const lab = read().labs.find((l) => l.id === labId);
-    if (!lab) throw new Error("Không thấy thử nghiệm.");
-    return { prompt: compile(lab, leaf, { id: "<mã-lượt>", dir: join(outDir(lab), runFolder("<nhánh>", "<mã-lượt>")), input: "", from: null, reuseDir: null }) };
-  });
-  server.handle(labScoreRpc, ({ runId, score, comment }) =>
+  server.handle(labDeleteRpc, ({ id }) =>
     update((d) => {
-      const r = d.runs.find((x) => x.id === runId);
-      if (r) Object.assign(r, { score, comment });
+      dropTreeFile(d.labs.find((l) => l.id === id));
+      d.labs = d.labs.filter((l) => l.id !== id);
+      d.runs = d.runs.filter((r) => r.labId !== id);
+      for (const [a, l] of Object.entries(d.links)) if (l === id) delete d.links[a];
     }),
   );
-  server.handle(labAiRpc, ({ lab, prompt }) => aiEdit(lab, prompt));
-  server.handle(labProgressRpc, () => ({ progress: readProgress() }));
-  server.handle(labSetProgressRpc, ({ labId, step, status }) => {
-    const lab = read().labs.find((l) => l.id === labId);
-    if (!lab) throw new Error("Thử nghiệm này đã bị xoá.");
-    return { progress: setProgress(lab, step, status, "Bạn", "Bạn") };
+  server.handle(labBusyRpc, async ({ agentIds: ids }, { paseo }) => {
+    const busy: Record<string, boolean> = {};
+    await Promise.all(
+      ids.slice(0, 12).map(async (id) => {
+        try {
+          const r = (await paseo.agents.ref(id).refresh()) as unknown as { agent?: { status?: string }; status?: string } | null;
+          const st = r?.agent?.status ?? r?.status;
+          busy[id] = st === "running" || st === "initializing";
+        } catch {
+          busy[id] = false;
+        }
+      }),
+    );
+    return { busy };
   });
+  server.handle(labStartRpc, async ({ agentId, idea, cwd, labId }, { paseo }) => {
+    // Có sẵn tree (từ tab Workflow tree): mở chat mới gắn vào tree đó.
+    const have = labId ? read().labs.find((l) => l.id === labId) : undefined;
+    if (labId && !have) throw new Error("Không thấy test tree.");
+    if (agentId) {
+      const ref = paseo.agents.ref(agentId);
+      let snap: { title?: string | null; cwd?: string | null } | null = null;
+      try {
+        // refresh() trả { agent, project }: thông tin chat nằm trong .agent (trước đây đọc nhầm nên tree mất thư mục của chat).
+        const r = (await ref.refresh()) as unknown as { agent?: { title?: string | null; cwd?: string | null } } | null;
+        snap = r?.agent ?? null;
+      } catch {
+        // Không đọc được chat: vẫn tạo tree.
+      }
+      const title = snap?.title?.trim() && !/^(new chat|chat mới|hello)$/i.test(snap.title.trim()) ? snap.title.trim() : "";
+      const lab = have ?? blank(title || idea.trim().slice(0, 40), snap?.cwd ?? cwd);
+      update((d) => {
+        if (!have) d.labs.push(lab);
+        d.links[agentId] = lab.id;
+      });
+      await ref.send(have ? `Chat này giờ gắn với test tree "${lab.name}". Gọi kmq_tree_read rồi làm tiếp chặng đang mở.` : kickoffPrompt(lab, idea));
+      return { id: lab.id, agentId, overview: overview() };
+    }
+    const lab = have ?? blank(idea.trim().slice(0, 40), cwd);
+    if (!have) update((d) => void d.labs.push(lab));
+    const id = await newChat(paseo, lab, `🌱 ${lab.name}`, have ? `Chat này là test tree "${lab.name}" (mã ${lab.id}). Gọi kmq_tree_read, tóm tắt chặng đang mở cho người dùng rồi hỏi làm tiếp gì.\n\n${COMPANION}` : kickoffPrompt(lab, idea));
+    return { id: lab.id, agentId: id, overview: update((d) => void (d.links[id] = lab.id)) };
+  });
+  server.handle(labHumanDoneRpc, async ({ labId, stepId, note }, { paseo }) => {
+    const d = read();
+    const lab = d.labs.find((l) => l.id === labId);
+    const s = lab?.steps.find((x) => x.id === stepId);
+    if (!lab || !s) throw new Error("Không thấy hộp.");
+    const chat = mainChat(d, labId);
+    if (!chat) throw new Error("Tree chưa gắn chat nào. Mở chat của tree rồi nhắn trong đó.");
+    await notify(paseo, chat, `✅ Tôi đã làm xong hộp "${s.title}" (mã ${s.id}).${note.trim() ? `\nGhi chú: ${note.trim()}` : ""}\nKiểm kết quả, ghi bằng kmq_box_result rồi làm tiếp.`);
+    return { ok: true };
+  });
+  server.handle(labVoteRpc, async ({ labId, stepId, pick, why }, { paseo }) => {
+    let msg = "";
+    const ov = update((d) => {
+      const lab = d.labs.find((l) => l.id === labId);
+      const s = lab?.steps.find((x) => x.id === stepId);
+      if (!lab || !s || s.kind !== "compare") throw new Error("Không thấy hộp ⚖️.");
+      const next = structuredClone(lab);
+      const t = next.steps.find((x) => x.id === stepId)!;
+      t.pick = pick;
+      t.pickBy = pick ? "Bạn (trên bảng)" : "";
+      if (pick) t.at = new Date().toISOString();
+      const chosen = pick === "a" ? `A — ${verName(lab, s.a, s.av, 60)}` : pick === "b" ? `B — ${verName(lab, s.b, s.bv, 60)}` : pick === "tie" ? "ngang nhau" : "";
+      commit(d, next, "Bạn", pick ? `⚖️ chọn ${chosen}` : "⚖️ bỏ chọn");
+      msg = pick ? `⚖️ Tôi chọn ${chosen} ở hộp so "${s.title}" (mã ${s.id}).${why.trim() ? ` Lý do: ${why.trim()}` : ""}\nCập nhật 🔒 theo bản thắng (đề xuất chốt) hoặc nói tôi biết nếu cần thử thêm.${why.trim() ? ` Nếu lý do của tôi là một yêu cầu mới chưa có trong "đạt khi" thì đề xuất thêm dòng "🆕 …" vào 🎯 (sẽ chờ tôi duyệt).` : ""}` : "";
+    });
+    const chat = mainChat(read(), labId);
+    if (msg && chat) await notify(paseo, chat, msg);
+    return ov;
+  });
+  server.handle(labApproveRpc, async ({ labId, stepId, ok, why }, { paseo }) => {
+    let msg = "";
+    const ov = update((d) => {
+      const lab = d.labs.find((l) => l.id === labId);
+      const s = lab?.steps.find((x) => x.id === stepId);
+      if (!lab || !s?.pend) throw new Error("Không có đề xuất nào đang chờ ở hộp này.");
+      const lines = pendLines(s).map((l) => `${l.field}: ${l.to.replace(/\n/g, " / ").slice(0, 200)}`).join("; ");
+      const next = structuredClone(lab);
+      const t = next.steps.find((x) => x.id === stepId)!;
+      if (ok) applyPend(t);
+      else t.pend = null;
+      commit(d, next, "Bạn", `${ok ? "✅ duyệt" : "✗ không duyệt"} đề xuất đổi tiêu chí "${s.title.slice(0, 40)}"`);
+      msg = ok
+        ? `✅ Tôi ĐỒNG Ý đổi tiêu chí ở ${KINDS[s.kind].icon} "${s.title}" (mã ${s.id}): ${lines}. Đã áp. Làm tiếp.`
+        : `✗ Tôi KHÔNG đồng ý đổi tiêu chí ở ${KINDS[s.kind].icon} "${s.title}" (mã ${s.id}).${why.trim() ? ` Lý do: ${why.trim()}.` : ""} Giữ tiêu chí cũ: sửa bản làm cho đạt, hoặc đề xuất cách khác / ⛔.`;
+    });
+    const chat = mainChat(read(), labId);
+    if (chat) await notify(paseo, chat, msg);
+    return ov;
+  });
+  server.handle(labLockRpc, async ({ labId, stepId, lock }, { paseo }) => {
+    let msg = "";
+    const ov = update((d) => {
+      const lab = d.labs.find((l) => l.id === labId);
+      const s = lab?.steps.find((x) => x.id === stepId);
+      if (!lab || !s || s.kind !== "lock") throw new Error("Không thấy hộp 🔒.");
+      const next = structuredClone(lab);
+      const t = next.steps.find((x) => x.id === stepId)!;
+      t.state = lock ? "locked" : "proposed";
+      if (lock) t.at = new Date().toISOString();
+      const g = goalOf(lab, s.id);
+      const tidy = lock ? tidyStage(next, t.id) : [];
+      commit(d, next, "Bạn", `${lock ? "🔒 chốt" : "🔓 mở khoá"} "${s.title.slice(0, 40)}"${tidy.length ? ` · gọn: ${tidy.join(", ")}` : ""}`);
+      msg = lock
+        ? `🔒 Tôi đã CHỐT "${s.title}"${g ? ` — xong mục tiêu "${g.title}"` : ""}. Ghi bài học nếu có, rồi hỏi tôi mục tiêu tiếp theo (gợi ý 2-3 lựa chọn).${isReady(next) ? " Mọi mục tiêu đã chốt: workflow sẵn sàng ở tab Workflow tree." : ""}`
+        : `🔓 Tôi đã MỞ KHOÁ "${s.title}" để sửa lại chặng${g ? ` "${g.title}"` : ""}. Hỏi tôi muốn đổi gì.`;
+    });
+    const chat = mainChat(read(), labId);
+    if (chat) await notify(paseo, chat, msg);
+    return ov;
+  });
+  server.handle(labRunRpc, async ({ labId, input }, { paseo }) => {
+    const lab = read().labs.find((l) => l.id === labId);
+    if (!lab) throw new Error("Không thấy test tree.");
+    if (!isReady(lab)) throw new Error("Còn mục tiêu chưa 🔒 chốt. Chốt hết rồi mới chạy tự động.");
+    const id = await newChat(paseo, lab, `▶ ${lab.name}`, runPrompt(lab, input));
+    const ov = update((d) => {
+      d.runs.push({ id: randomUUID().slice(0, 8), labId, agentId: id, at: new Date().toISOString(), label: `▶ ${lab.name}` });
+      d.runs = d.runs.slice(-200);
+      // Gắn để chat chạy dùng được kmq_gate_run; tree đã chốt nên chat không sửa được.
+      d.links[id] = labId;
+    });
+    return { agentId: id, overview: ov };
+  });
+  server.handle(labCloneRpc, ({ labId, name }) => {
+    const src = read().labs.find((l) => l.id === labId);
+    if (!src) throw new Error("Không thấy test tree.");
+    const lab: Lab = { ...structuredClone(src), id: randomUUID().slice(0, 8), name: name.trim() || `${src.name} (bản sao)`, rev: 1 };
+    lab.rules = lab.rules.filter((r) => r.status !== "retired");
+    return { id: lab.id, overview: update((d) => void d.labs.push(lab)) };
+  });
+  // Bạn bấm chạy thử trên bảng: không tính vào số lần của chat nào.
+  server.handle(labGateRpc, async ({ labId, stepId, file }) => ({ result: await runLabGate(labId, stepId, file, "Bạn", true), overview: overview() }));
   server.handle(labRevsRpc, () => ({ revs: Object.fromEntries(read().labs.map((l) => [l.id, l.rev ?? 0])) }));
-  server.handle(labLinkedRpc, ({ agentId }) => ({ labId: labOfAgent(read(), agentId)?.id ?? null }));
+  server.handle(labLinkedRpc, ({ agentId }) => {
+    const d = read();
+    const id = d.links[agentId];
+    return { labId: id && d.labs.some((l) => l.id === id) ? id : null };
+  });
   server.handle(labLinkRpc, async ({ agentId, labId }, { paseo }) => {
     update((d) => {
-      d.links ??= {};
       if (labId) d.links[agentId] = labId;
       else delete d.links[agentId];
     });
-    dropChatProgress(agentId, labId);
-    // Chat đang rảnh thì mở lại phiên ngay để nhận hướng dẫn tự báo tiến độ (giữ nguyên lịch sử chat).
-    // Đang chạy thì không đụng: lần mở phiên sau sẽ có.
+    // Chat đang rảnh thì mở lại phiên để có tool test tree (giữ nguyên lịch sử chat).
     try {
       const ref = paseo.agents.ref(agentId);
-      const snap = (await ref.refresh()) as unknown as { status?: string } | null;
+      const snap = ((await ref.refresh()) as unknown as { agent?: { status?: string } } | null)?.agent ?? null;
       if (snap?.status && snap.status !== "running" && snap.status !== "initializing") void ref.reload().catch((e: unknown) => console.error("kmq: reload chat", e));
     } catch (e) {
       console.error("kmq: không mở lại được chat sau khi gắn tree", e);
@@ -1043,21 +1009,14 @@ export function contributeLab(server: PluginServerContext): () => void {
     return { labId };
   });
   server.handle(labRevertRpc, ({ labId, rev }) => {
-    const hist = readHist(labId);
-    const h = hist.find((x) => x.rev === rev);
+    const h = readHist(labId).find((x) => x.rev === rev);
     if (!h) throw new Error("Không còn bản để hoàn tác.");
-    const ov = update((d) => {
+    return update((d) => {
       const cur = d.labs.find((l) => l.id === labId);
-      if (!cur) throw new Error("Thử nghiệm này đã bị xoá.");
+      if (!cur) throw new Error("Tree này đã bị xoá.");
       commit(d, { ...h.before, project: cur.project }, "Bạn (hoàn tác)", `về bản trước "${h.summary.slice(0, 60)}"`);
     });
-    const l = ov.labs.find((x) => x.id === labId);
-    if (l) syncLabSkill(l);
-    return ov;
   });
-  const stopTools = server.before("agent.session_open", injectTreeTools);
-
-  server.handle(labPromoteRpc, ({ labId, leaf, name }) => ({ archId: promote(labId, leaf, name) }));
   server.handle(labRevealRpc, ({ path }) => {
     const win = process.platform === "win32";
     let p = win ? path.trim().replace(/\//g, "\\") : path.trim();
@@ -1073,14 +1032,15 @@ export function contributeLab(server: PluginServerContext): () => void {
     } catch {
       throw new Error(`Không đọc được ${path}`);
     }
-    // Windows: Explorer chọn sẵn file; macOS: Finder; Linux: mở thư mục bằng trình quản lý file mặc định.
     const [cmd, args] = win ? ["explorer.exe", dir ? [p] : [`/select,${p}`]] : process.platform === "darwin" ? ["open", dir ? [p] : ["-R", p]] : ["xdg-open", [dir ? p : dirname(p)]];
     const child = spawn(cmd, args, { detached: true, stdio: "ignore" });
-    child.on("error", () => {}); // thiếu lệnh mở thư mục thì bỏ qua, không làm sập server
+    child.on("error", () => {});
     child.unref();
     return { ok: true };
   });
+  const stopTools = server.before("agent.session_open", injectTreeTools);
   return () => {
     stopTools();
   };
 }
+
