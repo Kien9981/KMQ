@@ -2,7 +2,7 @@ import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 
 /**
- * Test tree: đi từ con số 0 tới một workflow tự động, TỪNG MỤC TIÊU MỘT, chắc bước nào khoá bước đó.
+ * Work tree: đi từ con số 0 tới một workflow tự động, TỪNG MỤC TIÊU MỘT, chắc bước nào khoá bước đó.
  *
  * Một chặng = 🎯 Mục tiêu → các 🧪 Cách thử (A/B/C, chạy song song được) → 🚦 Kiểm máy → ⚖️ So (A hay B, người bấm)
  *            → 🔒 Đã chốt (bản tốt nhất + công thức) hoặc ⛔ Tắc (hết hạn mức mà chưa đạt).
@@ -193,8 +193,30 @@ export const GateResult = z.object({
 });
 export type GateResult = z.infer<typeof GateResult>;
 
-/** Một lượt "Chạy tự động" workflow đã chốt (chat mới làm lại cả chuỗi). */
-export const LabRun = z.object({ id: z.string(), labId: z.string(), agentId: z.string(), at: z.string(), label: z.string() });
+/** Kết quả một chặng trong một lượt chạy theo tree. */
+export const RunStage = z.object({
+  goal: z.string(),
+  status: z.enum(["", "doing", "pass", "fail", "stuck"]).default(""),
+  file: z.string().default(""),
+  image: z.string().default(""),
+  note: z.string().default(""),
+  at: z.string().default(""),
+});
+export type RunStage = z.infer<typeof RunStage>;
+
+/** Một lượt chat đi theo work tree cho một asset mới: chặng đã 🔒 làm đúng công thức, kết quả lưu ở đây (không đè lên tree). */
+export const LabRun = z.object({
+  id: z.string(),
+  labId: z.string(),
+  agentId: z.string(),
+  at: z.string(),
+  label: z.string(),
+  /** Đầu vào của asset mới (concept, model mẫu…), người dùng gửi. */
+  input: z.string().default(""),
+  /** doing = đang đi theo các chặng đã chốt; done = xong hết; fail = dừng vì trượt/tắc; stopped = người gỡ. */
+  state: z.enum(["doing", "done", "fail", "stopped"]).default("doing"),
+  stages: z.array(RunStage).default([]),
+});
 export type LabRun = z.infer<typeof LabRun>;
 
 const Overview = z.object({
@@ -232,7 +254,17 @@ export const labLinkRpc = defineRpc({
   input: z.object({ agentId: z.string(), labId: z.string().nullable() }),
   output: z.object({ labId: z.string().nullable() }),
 });
-export const labLinkedRpc = defineRpc({ name: "kmq.lab.linked", input: z.object({ agentId: z.string() }), output: z.object({ labId: z.string().nullable() }) });
+export const labLinkedRpc = defineRpc({
+  name: "kmq.lab.linked",
+  input: z.object({ agentId: z.string() }),
+  output: z.object({ labId: z.string().nullable(), runId: z.string().nullable().default(null) }),
+});
+/** Chat đang mở đi theo một work tree (chạy các chặng đã 🔒 cho asset mới, rồi làm tiếp chặng chưa chốt nếu có). */
+export const labFollowRpc = defineRpc({
+  name: "kmq.lab.follow",
+  input: z.object({ agentId: z.string(), labId: z.string(), input: z.string().default("") }),
+  output: z.object({ runId: z.string(), overview: Overview }),
+});
 /** Chạy thử 🚦 trên một file (bấm trên bảng). */
 export const labGateRpc = defineRpc({
   name: "kmq.lab.gate",
@@ -473,3 +505,15 @@ export function applyPend(s: LabStep): void {
   if (p.retries != null) s.retries = p.retries;
   s.pend = null;
 }
+
+/** Độ "ngon" của một tree: số lượt chạy, số lượt đạt, chặng hay trượt nhất. */
+export function treeStats(lab: Pick<Lab, "id" | "steps" | "edges">, runs: LabRun[]): { runs: number; pass: number; weak: string } {
+  const mine = runs.filter((r) => r.labId === lab.id && r.state !== "stopped");
+  const bad = new Map<string, number>();
+  for (const r of mine) for (const s of r.stages) if (s.status === "fail" || s.status === "stuck") bad.set(s.goal, (bad.get(s.goal) ?? 0) + 1);
+  const worst = [...bad.entries()].sort((a, b) => b[1] - a[1])[0];
+  return { runs: mine.length, pass: mine.filter((r) => r.state === "done").length, weak: worst ? (lab.steps.find((s) => s.id === worst[0])?.title ?? "") : "" };
+}
+
+/** Các 🎯 đã 🔒 theo thứ tự (phần tree chạy theo được). */
+export const lockedGoals = (lab: Pick<Lab, "steps" | "edges">) => goalsInOrder(lab).filter((g) => goalState(lab, g.id) === "locked");

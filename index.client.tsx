@@ -36,12 +36,12 @@ export default function contribute(client: PluginClientContext) {
       locations: ["explorer", "workspace"],
       Component: KmqPanel,
     }),
-    client.addAgentPanel({ id: "kmq-tree", title: "Test tree", icon: "Workflow", locations: ["workspace", "explorer"], Component: TreePanel }),
+    client.addAgentPanel({ id: "kmq-tree", title: "Work tree", icon: "Workflow", locations: ["workspace", "explorer"], Component: TreePanel }),
     client.addCommandCenterItem({
       id: "open-kmq-tree",
-      title: "KMQ: Test tree cạnh chat này",
+      title: "KMQ: Work tree cạnh chat này",
       icon: "Workflow",
-      keywords: ["test tree", "thử nghiệm", "workflow", "quy trình", "kmq"],
+      keywords: ["work tree", "test tree", "thử nghiệm", "workflow", "quy trình", "kmq"],
       context: "agent",
       onSelect({ openPanel }) {
         openPanel("kmq-tree");
@@ -79,9 +79,9 @@ export default function contribute(client: PluginClientContext) {
     }),
     client.addCommandCenterItem({
       id: "open-kmq-architecture",
-      title: "KMQ: Workflow tree",
+      title: "KMQ: Work tree",
       icon: "Workflow",
-      keywords: ["workflow tree", "test tree", "kiến trúc", "workflow", "pipeline", "quy trình", "kmq"],
+      keywords: ["work tree", "test tree", "kiến trúc", "workflow", "pipeline", "quy trình", "kmq"],
       context: "global",
       onSelect({ openScreen }) {
         openScreen({ screenId: "main", params: { tab: "architecture", at: String(Date.now()) } });

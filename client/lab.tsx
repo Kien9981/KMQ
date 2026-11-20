@@ -1,4 +1,4 @@
-// Test tree: canvas hộp + dây, bảng thông tin từng loại hộp, thanh chặng, bài học.
+// Work tree: canvas hộp + dây, bảng thông tin từng loại hộp, thanh chặng, bài học.
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, Modal, useToast } from "@getpaseo/plugin/client/ui";
@@ -37,6 +37,7 @@ import {
   type LabStep,
   archiveRound,
   labApproveRpc,
+  lockedGoals,
   pendLines,
   verName,
   versionOf,
@@ -81,7 +82,7 @@ export function useLab() {
   return q;
 }
 
-const STALE_PREFIX = "Test tree vừa được chat sửa";
+const STALE_PREFIX = "Work tree vừa được chat sửa";
 
 /**
  * Bản nháp của một tree: sửa trên bảng lưu trễ, lưu tuần tự (không chồng lần lưu), có hoàn tác.
@@ -1026,16 +1027,17 @@ export function LabWorkbench({ d, current, s, navigation, onDeleted }: { d: LabO
       <RulesBox lab={draft} selected={selected} onChange={change} s={s} />
 
       <View style={[s.row, { flexWrap: "wrap" }]}>
-        <ZoneButton label={run.isPending ? "Đang mở…" : ready ? "▶ Chạy tự động (chat mới)" : "▶ Chạy tự động (chốt hết mục tiêu trước)"} icon="Play" color="#10B981" disabled={run.isPending || !ready} onPress={() => run.mutate()} s={s} />
+        {lockedGoals(draft).length ? <ZoneButton label={run.isPending ? "Đang mở…" : "▶ Đi theo tree (chat mới)"} icon="Play" color="#10B981" disabled={run.isPending} onPress={() => run.mutate()} s={s} /> : null}
         <ZoneButton label="Nhân bản cho loại model khác" icon="Copy" color={COLOR} onPress={() => setCloneName(`${draft.name} · loại mới`)} s={s} />
       </View>
       {runs.length ? (
         <View style={{ gap: 4 }}>
-          <Text style={s.th}>Lượt chạy tự động ({runs.length})</Text>
-          {runs.slice(0, 5).map((r) => (
+          <Text style={s.th}>Lượt chạy theo tree ({runs.length})</Text>
+          {runs.slice(0, 8).map((r) => (
             <Pressable key={r.id} accessibilityRole="button" onPress={() => navigation?.openAgent({ agentId: r.agentId })}>
               <Text style={[s.text, { fontSize: 12 }]}>
-                {r.label} · <Text style={s.muted}>{r.at.slice(0, 16).replace("T", " ")}</Text> <Text style={{ color: COLOR }}>mở chat →</Text>
+                {r.state === "done" ? "✅" : r.state === "fail" ? "⛔" : r.state === "stopped" ? "◌" : "▶"} {r.stages.map((x) => (x.status === "pass" ? "✓" : x.status === "fail" ? "✗" : x.status === "stuck" ? "⛔" : x.status === "doing" ? "▶" : "○")).join("")}{" "}
+                {r.input ? r.input.slice(0, 40) : r.label} · <Text style={s.muted}>{r.at.slice(0, 16).replace("T", " ")}</Text> <Text style={{ color: COLOR }}>mở chat →</Text>
               </Text>
             </Pressable>
           ))}

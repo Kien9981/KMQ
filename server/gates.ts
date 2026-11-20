@@ -1,4 +1,4 @@
-// Chạy cổng kiểm thật: lệnh shell / Blender nền, đọc kết quả. Dùng chung cho kiến trúc và test tree.
+// Chạy cổng kiểm thật: lệnh shell / Blender nền, đọc kết quả. Dùng chung cho kiến trúc và work tree.
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";

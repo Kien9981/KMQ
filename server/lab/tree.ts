@@ -1,4 +1,4 @@
-// Sửa test tree bằng lệnh: chat (qua agent tool) đi qua đây, nên mọi thay đổi theo cùng luật
+// Sửa work tree bằng lệnh: chat (qua agent tool) đi qua đây, nên mọi thay đổi theo cùng luật
 // (không vòng, hộp mới tự xếp chỗ, chỉ người mới chốt được) và được ghi lịch sử để hoàn tác.
 import { randomUUID } from "node:crypto";
 import { z } from "zod";

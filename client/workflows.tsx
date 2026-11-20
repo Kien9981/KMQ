@@ -1,5 +1,5 @@
-// Tab "Workflow tree": mọi test tree, mỗi tree một dòng: các chặng (🔒 / ⛔ / đang làm), chat của nó,
-// chạy tự động khi đã chốt hết. Tree đã chốt hết chính là workflow (thay cho "kiến trúc" cũ).
+// Tab "Work tree": tổng quan mọi tree, mỗi tree một dòng: các chặng, độ ngon (lượt chạy đạt, chặng yếu), chat của nó.
+// Làm asset mới thì vào chat bấm "Work tree" → Đi theo; ở đây cũng có nút Đi theo (mở chat mới).
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
@@ -7,7 +7,8 @@ import { Modal, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
-import { goalsInOrder, goalState, isReady, KINDS, labRunRpc, labStartRpc, type Lab, type LabOverview } from "../shared/lab";
+import { goalsInOrder, goalState, isReady, KINDS, labRunRpc, labStartRpc, lockedGoals, type Lab, type LabOverview } from "../shared/lab";
+import { treeLine } from "./treepanel";
 import { errText, KEY, LabWorkbench, StagesBar, useLab } from "./lab";
 import { COLOR } from "./labgraph";
 import { tint, useStyles, type Styles } from "./styles";
@@ -15,13 +16,11 @@ import { IconButton, ModalActions, Section, ZoneButton } from "./ui";
 
 type Navigation = PluginScreenProps["navigation"];
 
-function summary(lab: Lab): { text: string; color: string } {
+function summary(lab: Lab, d: LabOverview): { text: string; color: string } {
   const goals = goalsInOrder(lab);
-  if (!goals.length) return { text: "chưa có mục tiêu", color: "#94A3B8" };
-  const locked = goals.filter((g) => goalState(lab, g.id) === "locked").length;
   const stuck = goals.filter((g) => goalState(lab, g.id) === "stuck").length;
-  if (isReady(lab)) return { text: `✅ workflow sẵn sàng · ${goals.length} chặng`, color: KINDS.lock.color };
-  return { text: `🔒 ${locked}/${goals.length} chặng${stuck ? ` · ⛔ ${stuck} tắc` : ""}`, color: stuck ? KINDS.stuck.color : "#F59E0B" };
+  const text = `${treeLine(lab, d)}${stuck ? ` · ⛔ ${stuck} tắc` : ""}`;
+  return { text, color: !goals.length ? "#94A3B8" : isReady(lab) ? KINDS.lock.color : stuck ? KINDS.stuck.color : "#F59E0B" };
 }
 
 function TreeRow({ d, lab, open, onOpen, navigation, s }: { d: LabOverview; lab: Lab; open: boolean; onOpen(): void; navigation?: Navigation; s: Styles }) {
@@ -30,7 +29,7 @@ function TreeRow({ d, lab, open, onOpen, navigation, s }: { d: LabOverview; lab:
   const startRpc = useRpc(labStartRpc);
   const runRpc = useRpc(labRunRpc);
   const chats = d.chats[lab.id] ?? [];
-  const sum = summary(lab);
+  const sum = summary(lab, d);
   const project = d.projects.find((p) => p.path === lab.project)?.name ?? (lab.project ? lab.project.split(/[\\/]/).pop() : "");
   const chat = useMutation({
     mutationFn: () => startRpc({ agentId: "", idea: "", cwd: lab.project, labId: lab.id }),
@@ -57,7 +56,7 @@ function TreeRow({ d, lab, open, onOpen, navigation, s }: { d: LabOverview; lab:
           <IconButton icon="MessageSquare" text="Mở chat" label="Mở chat đang gắn tree này" onPress={() => navigation?.openAgent({ agentId: chats[chats.length - 1] })} s={s} />
         ) : null}
         <IconButton icon="MessageSquarePlus" text={chat.isPending ? "Đang mở…" : "Chat mới"} label="Mở chat mới gắn với tree này để làm tiếp" disabled={chat.isPending} onPress={() => chat.mutate()} s={s} />
-        {isReady(lab) ? <IconButton icon="Play" text={run.isPending ? "Đang mở…" : "Chạy tự động"} label="Chạy cả workflow đã chốt trong chat mới" tone="#10B981" disabled={run.isPending} onPress={() => run.mutate()} s={s} /> : null}
+        {lockedGoals(lab).length ? <IconButton icon="Play" text={run.isPending ? "Đang mở…" : "Đi theo (chat mới)"} label="Mở chat mới đi theo các chặng đã chốt của tree này cho asset mới" tone="#10B981" disabled={run.isPending} onPress={() => run.mutate()} s={s} /> : null}
       </View>
       <StagesBar lab={lab} onPick={() => onOpen()} s={s} />
     </View>
@@ -94,19 +93,19 @@ export function WorkflowsTab({ theme, compact, navigation }: { theme: PluginThem
   return (
     <View style={{ gap: 16 }}>
       <Section
-        title="Workflow tree"
+        title="Work tree"
         color={COLOR}
         count={d.labs.length}
-        hint="Mỗi tree đi từ con số 0 tới workflow tự động, từng mục tiêu một: 🎯 mục tiêu → 🧪 các cách thử → 🚦 kiểm máy → ⚖️ so (bạn bấm A/B) → 🔒 chốt (hoặc ⛔ tắc). Làm việc trong chat; bảng cạnh chat (nút Test tree) để xem và bấm. Tree đã chốt hết mục tiêu là một workflow: bấm Chạy tự động để làm lại cả chuỗi cho asset mới."
+        hint="Mọi thứ là work tree, chỉ khác tree nào đã ngon và tree nào đang làm. Mỗi tree đi từng mục tiêu: 🎯 → 🧪 cách thử → 🚦 kiểm máy → ⚖️ so (bạn bấm A/B) → 🔒 chốt (hoặc ⛔ tắc). Làm asset mới: trong chat bấm nút Work tree → chọn tree → Đi theo. Độ ngon = số lượt chạy đạt."
         right={<ZoneButton label="Tree mới" icon="Plus" color={COLOR} onPress={() => setAdding(true)} s={s} />}
         s={s}
       >
-        {!d.labs.length ? <Text style={s.muted}>Chưa có tree. Trong một chat bấm nút "Test tree" rồi "Bắt đầu", hoặc bấm "Tree mới" ở đây.</Text> : null}
-        {ready.length ? <Text style={[s.th, { color: KINDS.lock.color }]}>✅ Workflow đã chốt ({ready.length})</Text> : null}
+        {!d.labs.length ? <Text style={s.muted}>Chưa có tree. Trong một chat bấm nút "Work tree" rồi "Bắt đầu", hoặc bấm "Tree mới" ở đây.</Text> : null}
+        {ready.length ? <Text style={[s.th, { color: KINDS.lock.color }]}>✅ Đã chốt hết ({ready.length})</Text> : null}
         {ready.map((l) => (
           <TreeRow key={l.id} d={d} lab={l} open={openId === l.id} onOpen={() => setOpenId(openId === l.id ? null : l.id)} navigation={navigation} s={s} />
         ))}
-        {doing.length ? <Text style={[s.th, { color: "#F59E0B" }]}>🧪 Đang thử ({doing.length})</Text> : null}
+        {doing.length ? <Text style={[s.th, { color: "#F59E0B" }]}>🧪 Đang làm ({doing.length})</Text> : null}
         {doing.map((l) => (
           <TreeRow key={l.id} d={d} lab={l} open={openId === l.id} onOpen={() => setOpenId(openId === l.id ? null : l.id)} navigation={navigation} s={s} />
         ))}

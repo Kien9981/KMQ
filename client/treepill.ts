@@ -1,4 +1,4 @@
-// Nút "Test tree" trên thanh ô nhập của mọi chat + lệnh /tree: bấm là mở bảng Test tree bên cạnh chat đó.
+// Nút "Work tree" trên thanh ô nhập của mọi chat + lệnh /tree: bấm là mở bảng Work tree bên cạnh chat đó.
 import type { PluginButtonRegistration, PluginClientContext } from "@getpaseo/plugin/client";
 
 export function contributeTreeOpeners(client: PluginClientContext) {
@@ -16,9 +16,9 @@ export function contributeTreeOpeners(client: PluginClientContext) {
         workspaceId,
         agentId,
         button: {
-          title: "Mở bảng Test tree bên cạnh chat này",
+          title: "Mở bảng Work tree bên cạnh chat này",
           icon: "Workflow",
-          label: "Test tree",
+          label: "Work tree",
           behavior: { kind: "action", onPress: () => client.openPanel("kmq-tree", { workspaceId, agentId }) },
         },
       }),
@@ -51,7 +51,7 @@ export function contributeTreeOpeners(client: PluginClientContext) {
     });
   const slash = client.addSlashCommand({
     name: "tree",
-    description: "Mở bảng Test tree bên cạnh chat này",
+    description: "Mở bảng Work tree bên cạnh chat này",
     argumentHint: "",
     context: "agent",
     onSubmit: ({ openPanel }) => openPanel("kmq-tree"),

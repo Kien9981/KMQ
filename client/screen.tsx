@@ -15,7 +15,7 @@ import { useStyles, ZONE, tint } from "./styles";
 const TABS = [
   { id: "accounts", label: "Tài khoản", icon: "Users" },
   { id: "folders", label: "Đính kèm", icon: "Paperclip" },
-  { id: "architecture", label: "Workflow tree", icon: "Workflow" },
+  { id: "architecture", label: "Work tree", icon: "Workflow" },
   { id: "orchestration", label: "Vai trò", icon: "UserCog" },
   { id: "mcp", label: "MCP", icon: "Plug" },
   { id: "skills", label: "Skill", icon: "Sparkles" },

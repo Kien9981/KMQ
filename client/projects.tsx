@@ -53,7 +53,7 @@ export function ProjectsTab({ theme, compact }: { theme: PluginTheme; compact: b
       title="Project"
       color={color}
       count={projects.length}
-      hint="Mỗi project chọn thẻ đính kèm (agent mới thấy các thư mục trong thẻ), workflow tree (lưu kèm project, kết quả vào thư mục output) và vai trò (để trống thì dùng mặc định ở tab Vai trò). Bấm vào project để đổi."
+      hint="Mỗi project chọn thẻ đính kèm (agent mới thấy các thư mục trong thẻ), work tree (lưu kèm project, kết quả vào thư mục output) và vai trò (để trống thì dùng mặc định ở tab Vai trò). Bấm vào project để đổi."
       right={own ? <Text style={s.muted}>{own} project chỉnh riêng</Text> : null}
       s={s}
     >
@@ -88,7 +88,7 @@ export function ProjectsTab({ theme, compact }: { theme: PluginTheme; compact: b
                 </Text>
                 <Cell label="ĐÍNH KÈM" value={folderCellText(p.tags, f.tags)} color={ZONE.folders} own={p.tags.length > 0} s={s} />
                 <Cell
-                  label="WORKFLOW TREE"
+                  label="WORK TREE"
                   value={labCellText(p.path, lab.data) || "—"}
                   color={ZONE.architecture}
                   own={!!labCellText(p.path, lab.data)}
@@ -107,7 +107,7 @@ export function ProjectsTab({ theme, compact }: { theme: PluginTheme; compact: b
                   </View>
                   <View style={{ gap: 6 }}>
                     <Text style={{ color: ZONE.architecture, fontSize: 12, fontWeight: "700" }}>
-                      Workflow tree <Text style={[s.muted, { fontWeight: "400" }]}>· tree lưu kèm project này, kết quả vào thư mục output</Text>
+                      Work tree <Text style={[s.muted, { fontWeight: "400" }]}>· tree lưu kèm project này, kết quả vào thư mục output</Text>
                     </Text>
                     {lab.data ? <LabPicker d={lab.data} path={p.path} onChange={(ids) => setLabs.mutate({ projectRoot: p.path, labIds: ids })} s={s} /> : <Text style={s.muted}>Đang tải…</Text>}
                   </View>
