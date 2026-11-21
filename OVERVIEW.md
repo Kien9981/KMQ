@@ -13,6 +13,7 @@ KMQ gom việc quản lý Paseo vào một chỗ. Mở **KMQ** ở sidebar.
 - **Đi theo tree cho asset mới:** tạo chat mới, bấm **Work tree**, chọn một tree → **Đi theo**. Chat làm asset mới đúng các chặng đã 🔒 (kết quả vào lượt chạy riêng, tree không bị đè), rồi làm tiếp phần chưa chốt. Không phân biệt test/workflow: mọi thứ là work tree, chỉ khác tree nào đã ngon (chạy nhiều lần đạt) và tree nào đang làm.
 - **Work tree (tab KMQ):** tổng quan mọi tree, độ ngon (số lượt chạy đạt, chặng yếu), mở chat của tree. **Nhân bản cho loại model khác** giữ hộp, bản chốt và bài học.
 - **Tree lưu kèm project:** tree đã gán project được ghi vào `<project>/.kmq/tree/<id>.json`, commit cùng script kiểm máy lên git để máy khác dùng.
+- **Mở chat mới:** bảo chat "mở chat mới" hoặc "tiếp tục chat này bên chat mới" là nó mở ngay một tab mới cùng workspace, cùng model; kiểu tiếp tục thì tự kèm bàn giao và các tin gần nhất. Áp dụng cho chat Claude và Codex.
 - **Vai trò:** các kiểu phối hợp agent (vd leader giao việc), chọn mặc định hoặc riêng từng project.
 - **MCP:** liệt kê và kiểm tra sức khỏe MCP của mọi tài khoản, cài MCP mới bằng một câu nhờ, chia sẻ cấu hình MCP.
 

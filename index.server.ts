@@ -1,5 +1,6 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { contributeAccounts } from "./server/accounts";
+import { contributeChats } from "./server/chats";
 import { contributeFolders } from "./server/folders";
 import { contributeLab } from "./server/lab";
 import { contributeMcp } from "./server/mcp";
@@ -17,6 +18,7 @@ export default function contribute(server: PluginServerContext) {
     contributeAccounts(server),
     contributeSkills(server),
     contributeStatus(server),
+    contributeChats(server),
   ];
   return () => {
     for (const stop of stops) stop();
