@@ -6,17 +6,17 @@ import { AccountsTab } from "./accounts";
 import { WorkflowsTab } from "./workflows";
 import { FoldersTab } from "./folders";
 import { McpTab } from "./mcp";
-import { OrchestrationTab } from "./orchestration";
+import { HandbookTab } from "./handbook";
 import { ProjectsTab } from "./projects";
 import { SkillsTab } from "./skills";
 import { LostMcpList, useStatus } from "./status";
 import { useStyles, ZONE, tint } from "./styles";
 
 const TABS = [
+  { id: "handbook", label: "Sổ tay", icon: "BookOpen" },
   { id: "accounts", label: "Tài khoản", icon: "Users" },
   { id: "folders", label: "Đính kèm", icon: "Paperclip" },
   { id: "architecture", label: "Work tree", icon: "Workflow" },
-  { id: "orchestration", label: "Vai trò", icon: "UserCog" },
   { id: "mcp", label: "MCP", icon: "Plug" },
   { id: "skills", label: "Skill", icon: "Sparkles" },
 ] as const;
@@ -95,7 +95,7 @@ export function KmqScreen({ theme, layout, params, navigation }: PluginScreenPro
           <LostMcpList s={s} />
         </View>
       ) : null}
-      {/* Projects sit above the tabs: one place to set a project's Đính kèm, Kiến trúc and Vai trò together. */}
+      {/* Projects sit above the tabs: one place to set a project's Đính kèm and Work tree together. */}
       <ProjectsTab theme={theme} compact={layout.compact} />
       <View style={[s.row, { gap: 6, flexWrap: "wrap" }]}>
         {TABS.map((t) => {
@@ -133,8 +133,8 @@ export function KmqScreen({ theme, layout, params, navigation }: PluginScreenPro
         <AccountsTab theme={theme} compact={layout.compact} />
       ) : tab === "skills" ? (
         <SkillsTab theme={theme} compact={layout.compact} />
-      ) : tab === "orchestration" ? (
-        <OrchestrationTab theme={theme} compact={layout.compact} />
+      ) : tab === "handbook" ? (
+        <HandbookTab theme={theme} compact={layout.compact} />
       ) : tab === "architecture" ? (
         <WorkflowsTab theme={theme} compact={layout.compact} navigation={navigation} />
       ) : (

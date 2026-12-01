@@ -2,13 +2,13 @@ import type { PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { useWorkspace } from "@getpaseo/plugin/client";
 import { ScrollView, Text } from "react-native";
 import { TagChips, useFolders, useSetProjectTags } from "./folders";
-import { StylePicker, useOrchestration, useSetProjectStyle } from "./orchestration";
+import { groupsFor, useHandbook } from "./handbook";
 import { LostMcpList, useStatus } from "./status";
 import { useStyles } from "./styles";
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
-/** Workspace panel: this project's folder tags, orchestration style, and MCP trouble. */
+/** Workspace panel: this project's folder tags, handbook groups, and MCP trouble. */
 export function KmqPanel({ theme, workspaceId }: PluginWorkspacePanelProps) {
   const s = useStyles(theme, true);
   const projectRoot = useWorkspace(workspaceId, (w) => w.projectRootPath);
@@ -16,11 +16,9 @@ export function KmqPanel({ theme, workspaceId }: PluginWorkspacePanelProps) {
   const status = useStatus();
   const folders = useFolders();
   const setTags = useSetProjectTags();
-  const orch = useOrchestration();
-  const setStyle = useSetProjectStyle();
+  const hb = useHandbook();
   if (!projectRoot) return <Text style={[s.muted, { padding: 12 }]}>Mở một project để tuỳ chỉnh.</Text>;
   const myTags = folders.data?.projects.find((p) => same(p.path, projectRoot))?.tags ?? [];
-  const myPick = orch.data?.projects.find((p) => same(p.path, projectRoot))?.pick ?? "default";
   const name = String(projectName ?? "");
   const down = status.data?.mcpDown ?? [];
   const lost = status.data?.mcpLost ?? [];
@@ -34,13 +32,9 @@ export function KmqPanel({ theme, workspaceId }: PluginWorkspacePanelProps) {
       ) : (
         <Text style={s.muted}>Đang tải…</Text>
       )}
-      <Text style={s.heading}>VAI TRÒ</Text>
-      {orch.data ? (
-        <StylePicker d={orch.data} value={myPick} onChange={(pick) => setStyle.mutate({ projectRoot, pick })} s={s} />
-      ) : (
-        <Text style={s.muted}>Đang tải…</Text>
-      )}
-      <Text style={s.muted}>Đính kèm và vai trò áp dụng cho agent mở sau đó.</Text>
+      <Text style={s.heading}>SỔ TAY</Text>
+      <Text style={s.text}>{groupsFor(hb.data, projectRoot).map((g) => `${g.icon} ${g.name}`).join("\n") || "Không có nhóm nào."}</Text>
+      <Text style={s.muted}>Đính kèm và sổ tay áp dụng cho agent mở sau đó. Sửa sổ tay ở KMQ → Sổ tay.</Text>
       <Text style={s.heading}>MCP</Text>
       {status.data ? (
         down.length ? (

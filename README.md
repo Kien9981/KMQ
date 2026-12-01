@@ -1,6 +1,6 @@
 # KMQ
 
-Plugin cho Paseo, quản lý tất cả ở một chỗ: **Project**, **Tài khoản**, **Đính kèm** (thư mục phụ cho agent), **Điều phối** (cách agent phối hợp) và **MCP**.
+Plugin cho Paseo, quản lý tất cả ở một chỗ: **Project**, **Tài khoản**, **Đính kèm** (thư mục phụ cho agent), **Sổ tay** (hướng dẫn ngắn mọi chat đọc trước) và **MCP**.
 
 ## Cài
 

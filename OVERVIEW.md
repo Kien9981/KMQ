@@ -1,9 +1,10 @@
 KMQ gom việc quản lý Paseo vào một chỗ. Mở **KMQ** ở sidebar.
 
-- **Project:** bảng mọi project, mỗi project chọn thẻ Đính kèm, Work tree và Vai trò ngay tại chỗ.
+- **Sổ tay:** mục lục ngắn KMQ đưa vào đầu mọi chat mới (Claude và Codex): dòng **Cách làm việc** + mỗi **nhóm việc** (Làm model 3D, Lên web, Điều khiển máy, MCP…) một dòng tóm tắt. Chi tiết từng nhóm chỉ được chat đọc khi việc cần, nên thêm bao nhiêu cũng không làm chat nặng. KMQ tự điền danh sách addon Blender và MCP đang chạy (quét lại mỗi lần chat đọc). Nút **AI điền hộ** trong trang chi tiết: một chat nền đọc skill, MCP và lịch sử chat của bạn rồi soạn **bản nháp**; bạn xem, bấm Dùng rồi Lưu mới ghi. Bảo chat "ghi nhớ …" là nó gửi đề xuất lên tab Sổ tay để bạn duyệt. Ô **Chat mới sẽ thấy** cho xem đúng đoạn chèn vào và độ dài. Cài KMQ lần đầu là có sẵn sổ tay mặc định, sau đó sửa xoá tuỳ ý. Dòng nào nhắc tới MCP hay skill mà máy chưa có thì tab hiện ⚠, và chat được dặn báo bạn thay vì gọi thử mãi.
+- **Project:** bảng mọi project, mỗi project chọn thẻ Đính kèm, Work tree ngay tại chỗ, và xem các nhóm sổ tay áp dụng.
 - **Tài khoản:** trạng thái đăng nhập, usage 5 giờ / tuần của từng tài khoản Claude, Codex; agent mới tự chuyển sang tài khoản còn room khi tài khoản đang chọn hết limit.
 - **Đính kèm:** gom thư mục phụ thành thẻ, gắn thẻ cho project để agent thấy các thư mục đó.
-- **Work tree cạnh chat:** bấm nút **Work tree** trên thanh ô nhập của chat (hoặc gõ `/tree`), rồi bấm **Bắt đầu**. Mọi việc làm trong chat, đi **từng mục tiêu một**: chat hỏi mục tiêu quan trọng đầu tiên, đề xuất 2-3 cách thử kèm kiểm công cụ đã đủ chưa, bạn đồng ý thì chạy. Bảng cạnh chat để xem tổng thể, sửa hộp và bấm quyết định.
+- **Work tree cạnh chat:** chat chưa gắn tree chỉ có 2 tool (tạo/gắn tree) cho gọn; gắn xong chat tự mở lại phiên để có đủ bộ. Bấm nút **Work tree** trên thanh ô nhập của chat (hoặc gõ `/tree`), rồi bấm **Bắt đầu**. Mọi việc làm trong chat, đi **từng mục tiêu một**: chat hỏi mục tiêu quan trọng đầu tiên, đề xuất 2-3 cách thử kèm kiểm công cụ đã đủ chưa, bạn đồng ý thì chạy. Bảng cạnh chat để xem tổng thể, sửa hộp và bấm quyết định.
 - **6 loại hộp:** 🎯 Mục tiêu (một câu + "đạt khi"), 🧪 Cách thử (🤖 AI / 🤝 AI + người / 👤 Người), 🚦 Kiểm máy (script đo, server chạy), ⚖️ So (2 bản cạnh concept, bạn bấm **A hơn / B hơn**), 🔒 Đã chốt (bản tốt nhất + công thức, chỉ bạn chốt), ⛔ Tắc (hết hạn mức mà chưa đạt). Chuột phải trên canvas để thêm hộp, kéo nốt để nối dây.
 - **Tree gọn, ít dây:** sửa tiếp cùng cách làm là **phiên bản** v2, v3… trong chính hộp 🧪 (không thêm hộp). Mỗi chặng chỉ một ⚖️, các vòng so nằm trong nó; dây A/B → ⚖️ tự vẽ (nét đứt). 🚦 hiện thành huy hiệu ✓/✗ trên 🧪 được kiểm. Cách thử thua hoặc đã loại thì mờ đi, có nút ẩn hẳn. Bấm 🔒 chốt thì chặng tự gọn: 🔒 chỉ còn một dây vào.
 - **Tiêu chí do bạn giữ:** chat không tự đổi "đạt khi", hạn mức hay ngưỡng 🚦 đã có; nó chỉ đề xuất (✏️), bạn bấm **Đồng ý / Không** trên bảng. Mỗi lần bạn chê, chat đề xuất thêm dòng 🆕 vào "đạt khi", và điều đo được thì biến thành 🚦 (có sẵn `gates/image/parts_alike.py` so các chi tiết lặp có giống nhau không).
@@ -14,7 +15,7 @@ KMQ gom việc quản lý Paseo vào một chỗ. Mở **KMQ** ở sidebar.
 - **Work tree (tab KMQ):** tổng quan mọi tree, độ ngon (số lượt chạy đạt, chặng yếu), mở chat của tree. **Nhân bản cho loại model khác** giữ hộp, bản chốt và bài học.
 - **Tree lưu kèm project:** tree đã gán project được ghi vào `<project>/.kmq/tree/<id>.json`, commit cùng script kiểm máy lên git để máy khác dùng.
 - **Mở chat mới:** bảo chat "mở chat mới" hoặc "tiếp tục chat này bên chat mới" là nó mở ngay một tab mới cùng workspace, cùng model; kiểu tiếp tục thì tự kèm bàn giao và các tin gần nhất. Áp dụng cho chat Claude và Codex.
-- **Vai trò:** các kiểu phối hợp agent (vd leader giao việc), chọn mặc định hoặc riêng từng project.
+- **Skill:** Claude và Codex dùng chung skill: skill có ở một bên (`~/.claude/skills` hoặc `~/.agents/skills` của Codex) thì KMQ tự nối sang bên kia; skill tạo trên claude.ai được chép về máy cho mọi tài khoản. Xoá ở tab Skill là xoá cả hai bên (còn bản sao lưu).
 - **MCP:** liệt kê và kiểm tra sức khỏe MCP của mọi tài khoản, cài MCP mới bằng một câu nhờ, chia sẻ cấu hình MCP.
 
 Dữ liệu lưu ở `~/.paseo/kmq/`. Thay đổi áp dụng cho agent mở sau đó.

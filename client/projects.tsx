@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { labCellText, LabPicker, useLab, useSetProjectLabs } from "./lab";
 import { folderCellText, TagChips, useFolders, useSetProjectTags } from "./folders";
-import { orchCellText, StylePicker, useOrchestration, useSetProjectStyle } from "./orchestration";
+import { groupsFor, useHandbook } from "./handbook";
 import { useStyles, ZONE, tint, type Styles } from "./styles";
 import { Section } from "./ui";
 
@@ -31,8 +31,7 @@ export function ProjectsTab({ theme, compact }: { theme: PluginTheme; compact: b
   const s = useStyles(theme, compact);
   const folders = useFolders();
   const setTags = useSetProjectTags();
-  const orch = useOrchestration();
-  const setStyle = useSetProjectStyle();
+  const hb = useHandbook();
   const lab = useLab();
   const setLabs = useSetProjectLabs();
   const [open, setOpen] = useState<string | null>(null);
@@ -40,12 +39,12 @@ export function ProjectsTab({ theme, compact }: { theme: PluginTheme; compact: b
   const [rowH, setRowH] = useState(0);
 
   const f = folders.data;
-  const o = orch.data;
-  if (!f || !o) return <Text style={s.muted}>Đang tải…</Text>;
-  const pickOf = (path: string) => o.projects.find((p) => p.path === path)?.pick ?? "default";
+  if (!f) return <Text style={s.muted}>Đang tải…</Text>;
+  // Nhóm sổ tay gắn riêng project (không tính nhóm cho mọi project).
+  const ownGroups = (path: string) => groupsFor(hb.data, path).filter((g) => g.projects.length > 0);
   // KMQ's own work folders (e.g. the "Cài MCP" chat's mcp-setup) aren't the user's projects.
   const projects = f.projects.filter((p) => !/[\\/]\.paseo[\\/]kmq([\\/]|$)/i.test(p.path));
-  const own = projects.filter((p) => p.tags.length > 0 || pickOf(p.path) !== "default").length;
+  const own = projects.filter((p) => p.tags.length > 0 || ownGroups(p.path).length > 0).length;
   const color = ZONE.project;
 
   return (
@@ -53,7 +52,7 @@ export function ProjectsTab({ theme, compact }: { theme: PluginTheme; compact: b
       title="Project"
       color={color}
       count={projects.length}
-      hint="Mỗi project chọn thẻ đính kèm (agent mới thấy các thư mục trong thẻ), work tree (lưu kèm project, kết quả vào thư mục output) và vai trò (để trống thì dùng mặc định ở tab Vai trò). Bấm vào project để đổi."
+      hint="Mỗi project chọn thẻ đính kèm (agent mới thấy các thư mục trong thẻ), work tree (lưu kèm project, kết quả vào thư mục output) và các nhóm sổ tay chat trong project thấy (chỉnh ở tab Sổ tay). Bấm vào project để đổi."
       right={own ? <Text style={s.muted}>{own} project chỉnh riêng</Text> : null}
       s={s}
     >
@@ -65,7 +64,8 @@ export function ProjectsTab({ theme, compact }: { theme: PluginTheme; compact: b
       >
         {projects.map((p, i) => {
           const isOpen = open === p.path;
-          const pick = pickOf(p.path);
+          const all = groupsFor(hb.data, p.path);
+          const mine = all.filter((g) => g.projects.length > 0);
           return (
             <View
               key={p.path}
@@ -94,7 +94,7 @@ export function ProjectsTab({ theme, compact }: { theme: PluginTheme; compact: b
                   own={!!labCellText(p.path, lab.data)}
                   s={s}
                 />
-                <Cell label="VAI TRÒ" value={orchCellText(pick, o)} color={ZONE.orchestration} own={pick !== "default"} s={s} />
+                <Cell label="SỔ TAY" value={all.length ? `${all.map((g) => g.icon).join(" ")}${mine.length ? ` · ${mine.length} riêng` : ""}` : "—"} color={ZONE.handbook} own={mine.length > 0} s={s} />
               </Pressable>
               {isOpen ? (
                 <View style={{ gap: 12, paddingHorizontal: 12, paddingBottom: 12, paddingLeft: 38 }}>
@@ -112,8 +112,10 @@ export function ProjectsTab({ theme, compact }: { theme: PluginTheme; compact: b
                     {lab.data ? <LabPicker d={lab.data} path={p.path} onChange={(ids) => setLabs.mutate({ projectRoot: p.path, labIds: ids })} s={s} /> : <Text style={s.muted}>Đang tải…</Text>}
                   </View>
                   <View style={{ gap: 6 }}>
-                    <Text style={{ color: ZONE.orchestration, fontSize: 12, fontWeight: "700" }}>Vai trò</Text>
-                    <StylePicker d={o} value={pick} onChange={(next) => setStyle.mutate({ projectRoot: p.path, pick: next })} s={s} />
+                    <Text style={{ color: ZONE.handbook, fontSize: 12, fontWeight: "700" }}>
+                      Sổ tay <Text style={[s.muted, { fontWeight: "400" }]}>· chat trong project này thấy các nhóm sau (chỉnh ở tab Sổ tay)</Text>
+                    </Text>
+                    <Text style={s.text}>{all.length ? all.map((g) => `${g.icon} ${g.name}${g.projects.length ? " (riêng)" : ""}`).join("   ") : "Không có nhóm nào."}</Text>
                   </View>
                 </View>
               ) : null}

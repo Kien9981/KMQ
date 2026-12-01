@@ -567,8 +567,21 @@ async function providerFor(paseo: PaseoApi, agentName: string): Promise<string> 
 }
 
 async function newChat(paseo: PaseoApi, lab: Lab, title: string, prompt: string, provider = PROVIDERS[0]): Promise<string> {
+  // Chat do tree mở được gắn tree ngay sau khi tạo, nhưng phiên mở trước đó: đánh dấu theo tên để có đủ tool.
+  treeChatTitles.add(title.slice(0, 80));
   const agent = await paseo.agents.create({ cwd: workDir(lab), title: title.slice(0, 80), config: { provider, modeId: autoMode(provider) }, prompt });
   return agent.id;
+}
+
+/** Mở lại phiên chat (giữ lịch sử) để nạp lại tool; bỏ qua khi chat đang chạy. */
+async function reloadIfIdle(paseo: PaseoApi, agentId: string): Promise<void> {
+  try {
+    const ref = paseo.agents.ref(agentId);
+    const snap = ((await ref.refresh()) as unknown as { agent?: { status?: string } } | null)?.agent ?? null;
+    if (snap?.status && snap.status !== "running" && snap.status !== "initializing") await ref.reload();
+  } catch (e) {
+    console.error("kmq: mở lại chat", e);
+  }
 }
 
 /** Nhắn chat: đang chạy thì chèn vào lượt hiện tại (không ngắt việc đang làm). */
@@ -840,7 +853,8 @@ const treeTools = [
           d.labs.push(lab);
           d.links[agent.id] = lab.id;
         });
-        return text(`Đã tạo work tree "${lab.name}" (mã ${lab.id}) và gắn vào chat này.\n\nLÀM THEO HƯỚNG DẪN SAU:\n${kickoffPrompt(lab, idea)}`);
+        reloadAfterTurn.add(agent.id);
+        return text(`Đã tạo work tree "${lab.name}" (mã ${lab.id}) và gắn vào chat này.\n\n${NEXT_TURN}\n\nLÀM THEO HƯỚNG DẪN SAU:\n${kickoffPrompt(lab, idea)}`);
       } catch (e) {
         return fail(e);
       }
@@ -862,7 +876,8 @@ const treeTools = [
         if (!labId) return text(d.labs.map((l) => `${l.icon} ${l.name} — id ${l.id}`).join("\n") || "Chưa có work tree nào.");
         const lab = pickLab(d, agent.id, labId);
         update((x) => void (x.links[agent.id] = lab.id));
-        return text(`Đã gắn chat vào work tree "${lab.name}".\n\n${COMPANION}`);
+        reloadAfterTurn.add(agent.id);
+        return text(`Đã gắn chat vào work tree "${lab.name}".\n\n${NEXT_TURN} Tóm tắt cho người dùng tree này đang ở đâu (gọi lại sau) rồi hỏi làm tiếp gì.\n\n${COMPANION}`);
       } catch (e) {
         return fail(e);
       }
@@ -870,11 +885,28 @@ const treeTools = [
   }),
 ];
 
-/** Mọi chat Claude/Codex có tool work tree; chưa gắn tree thì tool chỉ báo cách gắn. */
+/** Chat chưa gắn tree chỉ cần 2 tool này; đủ bộ chỉ nạp khi chat đã gắn tree (bớt chữ cho mọi chat khác). */
+const ENTRY_TOOLS = new Set(["kmq_tree_new", "kmq_tree_link"]);
+/** Tên các chat tree vừa mở (newChat), để phiên đầu tiên của chúng có đủ tool. */
+const treeChatTitles = new Set<string>();
+/** Chat vừa tự gắn tree bằng tool: mở lại phiên khi xong lượt để có đủ tool từ tin nhắn sau. */
+const reloadAfterTurn = new Set<string>();
+const NEXT_TURN = "Các tool work tree còn lại (kmq_tree_read, kmq_tree_update…) có từ TIN NHẮN SAU của người dùng (KMQ tự mở lại phiên khi xong lượt này, lịch sử giữ nguyên). Lượt này chỉ trò chuyện: hỏi người dùng theo hướng dẫn, không gọi tool tree khác.";
+
+function wantsAllTreeTools(agentId: string, title: string | null): boolean {
+  const d = read();
+  if (d.links[agentId] && d.labs.some((l) => l.id === d.links[agentId])) return true;
+  if (d.delegates[agentId]) return true;
+  if (title && treeChatTitles.delete(title)) return true;
+  return false;
+}
+
+/** Mọi chat có tool tạo/gắn tree; chat đã gắn tree mới có đủ bộ. */
 function injectTreeTools({ request }: { request: PluginBeforeRequests["agent.session_open"] }) {
   if (request.purpose !== "interactive") return;
   const have = new Set(request.tools.map((t) => t.name));
-  const add = treeTools.filter((t) => !have.has(t.name));
+  const full = wantsAllTreeTools(request.agentId, request.title);
+  const add = treeTools.filter((t) => !have.has(t.name) && (full || ENTRY_TOOLS.has(t.name)));
   if (!add.length) return;
   return { ...request, tools: [...request.tools, ...add] };
 }
@@ -962,6 +994,8 @@ export function contributeLab(server: PluginServerContext): () => void {
         if (!have) d.labs.push(lab);
         relink(d, agentId, lab.id);
       });
+      // Chat mở trước khi gắn tree chỉ có 2 tool: mở lại phiên (giữ lịch sử) để có đủ bộ.
+      await reloadIfIdle(paseo, agentId);
       await ref.send(have ? `Chat này giờ gắn với work tree "${lab.name}". Gọi kmq_tree_read rồi làm tiếp chặng đang mở.` : kickoffPrompt(lab, idea));
       return { id: lab.id, agentId, overview: overview() };
     }
@@ -1140,8 +1174,14 @@ export function contributeLab(server: PluginServerContext): () => void {
     return { ok: true };
   });
   const stopTools = server.before("agent.session_open", injectTreeTools);
+  const stopTurn = server.on("agent.turn_ended", async ({ agent }, { paseo }) => {
+    if (!reloadAfterTurn.delete(agent.id)) return;
+    // Lượt vừa xong: mở lại luôn (như nối lại MCP), không chờ trạng thái chuyển sang rảnh.
+    await paseo.agents.ref(agent.id).reload().catch((e: unknown) => console.error("kmq: mở lại chat sau khi gắn tree", e));
+  });
   return () => {
     stopTools();
+    stopTurn();
   };
 }
 

@@ -16,7 +16,8 @@
     "gates/"
   ],
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "handbook:defaults": "node scripts/handbook-defaults.mjs"
   },
   "devDependencies": {
     "@getpaseo/plugin": "0.14.0",

@@ -4,7 +4,7 @@ import { contributeChats } from "./server/chats";
 import { contributeFolders } from "./server/folders";
 import { contributeLab } from "./server/lab";
 import { contributeMcp } from "./server/mcp";
-import { contributeOrchestration } from "./server/orchestration";
+import { contributeHandbook } from "./server/handbook";
 import { contributeSkills } from "./server/skills";
 import { contributeStatus } from "./server/status";
 
@@ -13,7 +13,7 @@ export default function contribute(server: PluginServerContext) {
   const stops = [
     contributeMcp(server),
     contributeFolders(server),
-    contributeOrchestration(server),
+    contributeHandbook(server),
     contributeLab(server),
     contributeAccounts(server),
     contributeSkills(server),

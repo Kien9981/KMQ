@@ -284,3 +284,15 @@ export function contributeMcp(server: PluginServerContext): () => void {
     for (const stop of stops) stop();
   };
 }
+
+/** For the Sổ tay: every MCP server with its state and a short note on what it does. */
+export function mcpForHandbook(): { name: string; state: string; about: string }[] {
+  const data = read();
+  return catalog()
+    .filter((e) => !e.disabled)
+    .map((e) => {
+      const p = data.probes[e.name];
+      const about = cachedSummary(e.name) ?? (p ? `${p.tools.length} tool${p.instructions ? `. ${p.instructions.replace(/\s+/g, " ").slice(0, 200)}` : ""}` : "");
+      return { name: e.name, state: e.codexOnly ? "codex" : (data.health[e.name]?.state ?? "chưa kiểm"), about };
+    });
+}
