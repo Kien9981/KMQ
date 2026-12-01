@@ -50,8 +50,9 @@ export function SkillsTab({ theme, compact }: { theme: PluginTheme; compact: boo
       count={all.length}
       hint={
         "Chỉ hiện skill bạn tự tạo, không có skill mặc định của Claude/Codex. " +
-        "Skill tạo trên claude.ai được KMQ tự chép vào ~/.claude/skills để mọi tài khoản và mọi chat mới đều gọi được bằng /tên-skill (5 phút kiểm tra một lần). " +
-        "Xoá skill máy: chuyển thư mục vào bản sao lưu " +
+        "Skill tạo trên claude.ai được KMQ tự chép vào ~/.claude/skills để mọi tài khoản và mọi chat mới đều gọi được bằng /tên-skill. " +
+        "Claude (~/.claude/skills) và Codex (~/.agents/skills) dùng chung: skill có ở một bên thì KMQ nối sang bên kia (5 phút kiểm tra một lần). " +
+        "Xoá skill máy: xoá ở cả Claude lẫn Codex, thư mục chuyển vào bản sao lưu " +
         (q.data?.backups ?? "") +
         ". Gỡ skill claude.ai: bỏ khỏi mọi tài khoản và khỏi bảng này (bản gốc trên claude.ai không bị xoá)."
       }
@@ -72,6 +73,7 @@ export function SkillsTab({ theme, compact }: { theme: PluginTheme; compact: boo
                   <View style={s.wrap}>
                     <Text style={s.strong}>/{sk.name}</Text>
                     <Pill s={s} text={k.label} color={k.color} />
+                    {sk.shared ? <Pill s={s} text={sk.kind === "codex" ? "+ Claude" : "+ Codex"} color={sk.kind === "codex" ? KIND.local.color : KIND.codex.color} /> : null}
                     {sk.kind === "cloud" && sk.accounts && sk.accounts > 1 ? <Pill s={s} text={`${sk.accounts} tài khoản`} color={k.color} /> : null}
                   </View>
                   {sk.description ? (
