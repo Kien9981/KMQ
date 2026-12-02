@@ -111,8 +111,14 @@ export const mcpExportRpc = defineRpc({
   output: z.object({
     file: z.string(),
     json: z.string(),
+    /** The message to paste: a short how-to for people and AI agents, with the JSON inside. */
+    chat: z.string(),
     /** "server.KEY" values replaced by a fill-in marker. */
     blanked: z.array(z.string()),
+    /** Hand-written MCPs whose source folder goes along: "name: N file từ <dir>". */
+    packed: z.array(z.string()),
+    /** Files left out of a packed folder because they may hold secrets. */
+    skipped: z.array(z.string()),
   }),
 });
 
@@ -129,11 +135,15 @@ export const ImportServer = z.object({
   transport: z.enum(["stdio", "http", "sse"]),
   target: z.string(),
   about: z.string().nullable(),
+  /** Where the MCP comes from (npm, PyPI, git, hand-written…), in words. */
+  origin: z.string().nullable(),
   /** Already in some account's config: skipped. */
   exists: z.boolean(),
   /** Values the sender blanked out: "KEY". */
   needs: z.array(z.string()),
   warnings: z.array(z.string()),
+  /** What KMQ fixes by itself to fit this machine (unpacked source, re-pointed paths, runtime by name). */
+  changes: z.array(z.string()),
   /** Still needs setting up on this machine; an agent chat does it after install. */
   setup: z.array(z.string()),
 });
@@ -153,7 +163,13 @@ export const mcpImportRpc = defineRpc({
     fill: z.record(z.string(), z.string()),
   }),
   /** agentId: the chat opened to finish setting up servers that need more than a config entry. */
-  output: z.object({ installedTo: z.array(z.string()), backups: z.array(z.string()), agentId: z.string().nullable() }),
+  output: z.object({
+    installedTo: z.array(z.string()),
+    backups: z.array(z.string()),
+    agentId: z.string().nullable(),
+    /** The setup chat was needed but could not be opened. */
+    setupError: z.string().nullable(),
+  }),
 });
 
 export const McpAbout = z.object({

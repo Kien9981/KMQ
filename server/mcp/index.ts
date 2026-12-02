@@ -243,11 +243,20 @@ export function contributeMcp(server: PluginServerContext): () => void {
   server.handle(mcpImportRpc, async (input, ctx) => {
     const { setup, ...result } = importServers(input);
     if (result.installedTo.length) console.log(`[kmq] cài MCP từ file: ${result.installedTo.join(", ")}`);
-    const agent = setup ? await askToSetup(ctx.paseo, setup) : null;
-    // The setup chat fixes these and checks them itself.
-    const ready = input.names.filter((n) => !setup?.servers.some((x) => x.name === n));
+    let agentId: string | null = null;
+    let setupError: string | null = null;
+    if (setup) {
+      try {
+        agentId = (await askToSetup(ctx.paseo, setup)).agentId;
+      } catch (e) {
+        setupError = e instanceof Error ? e.message : String(e);
+        console.warn(`[kmq] không mở được chat cài MCP: ${setupError}`);
+      }
+    }
+    // The setup chat fixes these and checks them itself; without it, check everything now.
+    const ready = input.names.filter((n) => !agentId || !setup?.servers.some((x) => x.name === n));
     if (ready.length) void runChecks(ready);
-    return { ...result, agentId: agent?.agentId ?? null };
+    return { ...result, agentId, setupError };
   });
   server.handle(mcpAboutRpc, async ({ name, refresh }) => {
     const entry = catalog().find((e) => e.name === name);

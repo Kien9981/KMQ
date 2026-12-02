@@ -275,7 +275,7 @@ function ExportModal({ open, initial, servers, onClose, s }: { open: boolean; in
     mutationFn: () => exportRpc({ names, note: note.trim() || undefined }),
     onSuccess: async (r) => {
       try {
-        await copyText(r.json);
+        await copyText(r.chat);
       } catch {
         // No clipboard here: the file is enough.
       }
@@ -297,7 +297,9 @@ function ExportModal({ open, initial, servers, onClose, s }: { open: boolean; in
         {r ? (
           <View style={{ gap: 10 }}>
             <Text style={s.strong}>✓ Đã xuất {names.length} MCP</Text>
-            <Text style={s.text}>Đã chép nội dung vào clipboard: dán thẳng vào Zalo/Slack được. File cũng lưu ở máy chạy Paseo:</Text>
+            <Text style={s.text}>
+              Đã chép tin nhắn vào clipboard. Người nhận dán CẢ tin vào KMQ (MCP → Cài MCP → Từ file → Dán nội dung) hoặc dán thẳng vào chat AI đều được: trong tin có sẵn hướng dẫn. File cũng lưu ở máy chạy Paseo:
+            </Text>
             <Text style={[s.muted, { color: COLOR }]} selectable>
               {r.file}
             </Text>
@@ -306,13 +308,23 @@ function ExportModal({ open, initial, servers, onClose, s }: { open: boolean; in
                 Đã che {r.blanked.length} khoá bí mật ({r.blanked.join(", ")}). Người nhận sẽ được hỏi điền khoá của họ khi cài.
               </Text>
             ) : null}
-            <Text style={s.muted}>Người nhận mở KMQ → MCP → Cài MCP → Từ file, rồi chọn file hoặc dán nội dung.</Text>
+            {r.packed.length ? (
+              <Text style={s.muted}>Gửi kèm mã nguồn MCP tự viết (máy nhận không cần tải ở đâu): {r.packed.join("; ")}.</Text>
+            ) : null}
+            {r.skipped.length ? (
+              <Text style={[s.muted, { color: s.c.statusWarning }]}>Không gửi các file có thể chứa khoá: {r.skipped.join(", ")}.</Text>
+            ) : null}
+            {r.chat.length > 4000 ? (
+              <Text style={[s.muted, { color: s.c.statusWarning }]}>
+                Tin dài ({Math.round(r.chat.length / 1000)}k ký tự): Zalo/Slack có thể cắt mất đoạn cuối. Nên gửi file ở trên thay vì dán.
+              </Text>
+            ) : null}
             <View style={[s.row, { justifyContent: "flex-end" }]}>
               <Pressable
                 accessibilityRole="button"
                 style={s.ghost}
                 onPress={() =>
-                  void copyText(r.json).then(
+                  void copyText(r.chat).then(
                     () => toast.show("Đã chép.", { variant: "success" }),
                     () => toast.show("Máy này không cho chép.", { variant: "error" }),
                   )
@@ -458,6 +470,8 @@ function InstallModal({ open, onClose, navigation, s }: { open: boolean; onClose
       if (r.agentId) {
         toast.show("Đã thêm MCP. Mở chat để cài phần còn thiếu.", { variant: "success" });
         navigation?.openAgent({ agentId: r.agentId });
+      } else if (r.setupError) {
+        toast.show(`Đã thêm MCP nhưng không mở được chat cài phần còn thiếu: ${r.setupError}. Dùng nút Sửa ở MCP bị lỗi.`, { variant: "error" });
       } else toast.show(r.installedTo.length ? `Đã cài: ${r.installedTo.join(", ")}. Đang kiểm tra…` : "Không có gì mới để cài.", { variant: "success" });
     },
     onError: (e) => toast.show(errText(e), { variant: "error" }),
@@ -548,6 +562,8 @@ function InstallModal({ open, onClose, navigation, s }: { open: boolean; onClose
                     <Text style={s.muted} numberOfLines={1}>
                       {x.target}
                     </Text>
+                    {x.origin ? <Text style={s.muted}>Nguồn: {x.origin}</Text> : null}
+                    {on && x.changes.length ? <Text style={[s.muted, { color: s.c.statusSuccess }]}>KMQ tự sửa: {x.changes.join("; ")}.</Text> : null}
                     {on && x.setup.length ? (
                       <Text style={[s.muted, { color: s.c.statusWarning }]}>
                         Cần cài thêm trên máy này ({x.setup.join("; ")}). Sau khi bấm cài, KMQ mở chat để agent làm nốt.
