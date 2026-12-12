@@ -1,4 +1,4 @@
-import type { PluginBeforeRequests, PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
+import type { PluginHookRequests, PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 import { spawn, type ChildProcess } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -332,7 +332,7 @@ function room(v: AccountView): number {
   return (v.kind === "subscription" ? 0 : 1000) + worst;
 }
 
-function redirectAgent({ request }: { request: PluginBeforeRequests["agent.create"] }) {
+function redirectAgent({ request }: { request: PluginHookRequests["agent.create.before"] }) {
   if (!settings().redirectNewAgents) return;
   const provider = String(request.config.provider);
   const id = provider.split("/")[0];
@@ -513,10 +513,12 @@ export function contributeAccounts(server: PluginServerContext): () => void {
   // Warm the usage cache so the first redirect has numbers.
   const warm = setTimeout(() => void overview(true), 5_000);
   const stops = [
-    server.before("agent.create", redirectAgent),
-    server.before("agent.session_open", applyAgentAccount),
-    server.on("agent.turn_ended", (event, ctx) => onTurnEnded(event, ctx, () => settings(), pickTarget)),
-    server.on("agent.archived", ({ agent }) => forgetAgent(agent.id)),
+    server.addHook("agent.create.before", async (p) => redirectAgent(p)),
+    server.addHook("agent.open.before", async (p) => applyAgentAccount(p)),
+    server.addHook("agent.turn.after", async (event, ctx) => onTurnEnded(event, ctx, () => settings(), pickTarget)),
+    server.addHook("agent.archive.after", async ({ agent }) => {
+      forgetAgent(agent.id);
+    }),
   ];
   return () => {
     clearTimeout(warm);

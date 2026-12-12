@@ -233,10 +233,13 @@ const Overview = z.object({
   treeFiles: z.record(z.string(), z.string()).default({}),
   /** labId → chat đang gắn tree. */
   chats: z.record(z.string(), z.array(z.string())).default({}),
+  /** Báo (thông báo Paseo) khi chat sửa tree làm có thêm việc chờ bạn. */
+  notify: z.boolean().default(true),
 });
 export type LabOverview = z.infer<typeof Overview>;
 
 export const labOverviewRpc = defineRpc({ name: "kmq.lab.overview", input: z.object({}), output: Overview });
+export const labNotifyRpc = defineRpc({ name: "kmq.lab.notify", input: z.object({ on: z.boolean() }), output: Overview });
 export const labSaveRpc = defineRpc({ name: "kmq.lab.save", input: z.object({ lab: Lab }), output: Overview });
 /** Gán MỘT tree vào project. Lưu thường không đổi project. */
 export const labMoveRpc = defineRpc({ name: "kmq.lab.move", input: z.object({ labId: z.string(), project: z.string() }), output: Overview });
@@ -517,3 +520,15 @@ export function treeStats(lab: Pick<Lab, "id" | "steps" | "edges">, runs: LabRun
 
 /** Các 🎯 đã 🔒 theo thứ tự (phần tree chạy theo được). */
 export const lockedGoals = (lab: Pick<Lab, "steps" | "edges">) => goalsInOrder(lab).filter((g) => goalState(lab, g.id) === "locked");
+
+/** Các hộp đang chờ người dùng (duyệt đổi tiêu chí, bấm A/B, chốt, tự làm, tắc), theo thứ tự hiển thị. */
+export function waitingItems(lab: Pick<Lab, "steps">): { step: LabStep; label: string }[] {
+  const st = lab.steps;
+  return [
+    ...st.filter((x) => x.pend).map((step) => ({ step, label: "duyệt đổi tiêu chí" })),
+    ...st.filter((x) => x.kind === "compare" && x.aiPick && !x.pick).map((step) => ({ step, label: "bấm A/B" })),
+    ...st.filter((x) => x.kind === "lock" && x.state === "proposed").map((step) => ({ step, label: "chốt?" })),
+    ...st.filter((x) => x.kind === "try" && x.status === "wait").map((step) => ({ step, label: "bạn làm" })),
+    ...st.filter((x) => x.kind === "stuck").map((step) => ({ step, label: "tắc" })),
+  ];
+}

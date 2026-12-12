@@ -1,7 +1,7 @@
 // Sổ tay: mục lục ngắn đưa vào đầu mọi chat (Cách làm việc + mỗi nhóm việc một dòng),
 // chi tiết từng nhóm nằm trong file .md, chat chỉ đọc khi việc cần (tool kmq_handbook_read).
 // Chat đề xuất điều nên nhớ (kmq_handbook_suggest), người dùng duyệt trên tab Sổ tay.
-import type { PluginBeforeRequests, PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
+import type { PluginHookRequests, PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 import { defineAgentTool } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
@@ -243,7 +243,7 @@ function block(d: StoreFile, cwd: string, family: string): string | null {
     .join("\n");
 }
 
-function injectNote({ request }: { request: PluginBeforeRequests["agent.create"] }) {
+function injectNote({ request }: { request: PluginHookRequests["agent.create.before"] }) {
   const config = { ...request.config };
   const family = providerFamily(String(config.provider));
   if (family !== "claude" && family !== "codex") return;
@@ -291,7 +291,7 @@ const tools = [
   }),
 ];
 
-function injectTools({ request }: { request: PluginBeforeRequests["agent.session_open"] }) {
+function injectTools({ request }: { request: PluginHookRequests["agent.open.before"] }) {
   if (request.purpose !== "interactive") return;
   const have = new Set(request.tools.map((t) => t.name));
   const add = tools.filter((t) => !have.has(t.name));
@@ -490,7 +490,7 @@ export function contributeHandbook(server: PluginServerContext): () => void {
     save(d);
     return overview(d);
   });
-  const stops = [server.before("agent.create", injectNote), server.before("agent.session_open", injectTools)];
+  const stops = [server.addHook("agent.create.before", async (p) => injectNote(p)), server.addHook("agent.open.before", async (p) => injectTools(p))];
   return () => {
     for (const s of stops) s();
   };

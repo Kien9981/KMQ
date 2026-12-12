@@ -2,7 +2,7 @@
 // Trước đây chat phải tự đoán: đọc skill paseo, gọi list_profiles, ghép provider cho create_agent…
 // nên lúc làm được lúc bảo "không làm được" (create_agent còn mở subagent chứ không phải chat thường).
 // KMQ cho mọi chat một tool cố định `kmq_chat_new` + một ghi chú hướng dẫn ngắn trong system prompt.
-import type { AgentToolContext, PluginBeforeRequests, PluginServerContext } from "@getpaseo/plugin/server";
+import type { AgentToolContext, PluginHookRequests, PluginServerContext } from "@getpaseo/plugin/server";
 import { defineAgentTool } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { setPromptBlock } from "../paseo";
@@ -90,13 +90,13 @@ const newChatTool = defineAgentTool({
   },
 });
 
-function injectTool({ request }: { request: PluginBeforeRequests["agent.session_open"] }) {
+function injectTool({ request }: { request: PluginHookRequests["agent.open.before"] }) {
   if (request.purpose !== "interactive") return;
   if (request.tools.some((t) => t.name === TOOL)) return;
   return { ...request, tools: [...request.tools, newChatTool] };
 }
 
-function injectNote({ request }: { request: PluginBeforeRequests["agent.create"] }) {
+function injectNote({ request }: { request: PluginHookRequests["agent.create.before"] }) {
   const config = { ...request.config };
   const next = setPromptBlock(config.systemPrompt, NOTE_TAG, NEW_CHAT_NOTE);
   if (next === (config.systemPrompt ?? "")) return;
@@ -105,7 +105,7 @@ function injectNote({ request }: { request: PluginBeforeRequests["agent.create"]
 }
 
 export function contributeChats(server: PluginServerContext): () => void {
-  const stops = [server.before("agent.session_open", injectTool), server.before("agent.create", injectNote)];
+  const stops = [server.addHook("agent.open.before", async (p) => injectTool(p)), server.addHook("agent.create.before", async (p) => injectNote(p))];
   return () => {
     for (const stop of stops) stop();
   };

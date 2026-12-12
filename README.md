@@ -1,10 +1,22 @@
 # KMQ
 
-Plugin cho Paseo, quản lý tất cả ở một chỗ: **Project**, **Tài khoản**, **Đính kèm** (thư mục phụ cho agent), **Sổ tay** (hướng dẫn ngắn mọi chat đọc trước) và **MCP**.
+Plugin cho Paseo, quản lý tất cả ở một chỗ:
+
+- **Sổ tay:** hướng dẫn ngắn mọi chat mới đọc trước, chi tiết đọc khi cần.
+- **Project:** mỗi project chọn thẻ Đính kèm và Work tree ngay tại chỗ.
+- **Tài khoản:** usage của từng tài khoản Claude, Codex; tự chuyển tài khoản khi hết limit.
+- **Đính kèm:** gom thư mục phụ thành thẻ để agent thấy.
+- **Work tree:** làm việc trong chat theo từng mục tiêu, bảng cạnh chat để bấm A/B và chốt; Paseo báo khi tree đang chờ bạn.
+- **Mở chat mới:** bảo chat "mở chat mới" hoặc "tiếp tục bên chat mới".
+- **Skill:** Claude và Codex dùng chung skill.
+- **MCP:** kiểm sức khoẻ, cài và chia sẻ MCP.
+- **Dọn dữ liệu cũ:** nút cuối trang KMQ chuyển file KMQ không còn dùng vào thùng rác.
+
+Chi tiết từng phần: xem `OVERVIEW.md`.
 
 ## Cài
 
-Cần Paseo 0.14 trở lên, Git, và quyền xem repo này (được mời vào repo).
+Cần Paseo 0.21 trở lên, Git, và quyền xem repo này (được mời vào repo).
 
 ```bash
 paseo plugin add git:Kien9981/kmq

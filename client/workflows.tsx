@@ -7,7 +7,7 @@ import { Modal, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
-import { goalsInOrder, goalState, isReady, KINDS, labRunRpc, labStartRpc, lockedGoals, type Lab, type LabOverview } from "../shared/lab";
+import { goalsInOrder, goalState, isReady, KINDS, labNotifyRpc, labRunRpc, labStartRpc, lockedGoals, type Lab, type LabOverview } from "../shared/lab";
 import { treeLine } from "./treepanel";
 import { errText, KEY, LabWorkbench, StagesBar, useLab } from "./lab";
 import { COLOR } from "./labgraph";
@@ -69,6 +69,12 @@ export function WorkflowsTab({ theme, compact, navigation }: { theme: PluginThem
   const toast = useToast();
   const q = useLab();
   const startRpc = useRpc(labStartRpc);
+  const notifyRpc = useRpc(labNotifyRpc);
+  const notify = useMutation({
+    mutationFn: (on: boolean) => notifyRpc({ on }),
+    onSuccess: (r) => qc.setQueryData(KEY, r),
+    onError: (e) => toast.error(errText(e)),
+  });
   const [openId, setOpenId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [idea, setIdea] = useState("");
@@ -97,7 +103,19 @@ export function WorkflowsTab({ theme, compact, navigation }: { theme: PluginThem
         color={COLOR}
         count={d.labs.length}
         hint="Mọi thứ là work tree, chỉ khác tree nào đã ngon và tree nào đang làm. Mỗi tree đi từng mục tiêu: 🎯 → 🧪 cách thử → 🚦 kiểm máy → ⚖️ so (bạn bấm A/B) → 🔒 chốt (hoặc ⛔ tắc). Làm asset mới: trong chat bấm nút Work tree → chọn tree → Đi theo. Độ ngon = số lượt chạy đạt."
-        right={<ZoneButton label="Tree mới" icon="Plus" color={COLOR} onPress={() => setAdding(true)} s={s} />}
+        right={
+          <View style={s.row}>
+            <IconButton
+              icon={d.notify ? "Bell" : "BellOff"}
+              text={d.notify ? "Báo: bật" : "Báo: tắt"}
+              label={d.notify ? "Đang bật: chat làm tree có việc chờ bạn (bấm A/B, chốt, duyệt…) thì Paseo báo. Bấm để tắt." : "Đang tắt thông báo khi tree chờ bạn. Bấm để bật."}
+              disabled={notify.isPending}
+              onPress={() => notify.mutate(!d.notify)}
+              s={s}
+            />
+            <ZoneButton label="Tree mới" icon="Plus" color={COLOR} onPress={() => setAdding(true)} s={s} />
+          </View>
+        }
         s={s}
       >
         {!d.labs.length ? <Text style={s.muted}>Chưa có tree. Trong một chat bấm nút "Work tree" rồi "Bắt đầu", hoặc bấm "Tree mới" ở đây.</Text> : null}

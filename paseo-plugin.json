@@ -2,5 +2,5 @@
   "id": "kmq",
   "name": "KMQ",
   "media": [],
-  "requirements": { "paseo": ">=0.14.0" }
+  "requirements": { "paseo": ">=0.21.0" }
 }

@@ -24,6 +24,7 @@ import {
   labRevsRpc,
   labRunRpc,
   labSaveRpc,
+  waitingItems,
   labSetProjectRpc,
   labVoteRpc,
   RULE_STATUS,
@@ -970,11 +971,7 @@ export function LabWorkbench({ d, current, s, navigation, onDeleted }: { d: LabO
   const changes = d.changes[draft.id] ?? [];
   const lastChat = changes.find((c) => c.by.startsWith("chat"));
   const ready = isReady(draft);
-  const waitVote = draft.steps.filter((x) => x.kind === "compare" && x.aiPick && !x.pick);
-  const waitLock = draft.steps.filter((x) => x.kind === "lock" && x.state === "proposed");
-  const waitHuman = draft.steps.filter((x) => x.kind === "try" && x.status === "wait");
-  const waitPend = draft.steps.filter((x) => x.pend);
-  const stuck = draft.steps.filter((x) => x.kind === "stuck");
+  const waiting = waitingItems(draft);
   const runs = d.runs.filter((r) => r.labId === draft.id);
   return (
     <View style={{ gap: 12 }}>
@@ -986,13 +983,13 @@ export function LabWorkbench({ d, current, s, navigation, onDeleted }: { d: LabO
       </View>
       {draft.goal.trim() ? <Text style={[s.muted, { fontSize: 12 }]}>🌱 {draft.goal}</Text> : null}
       <StagesBar lab={draft} onPick={setSelected} s={s} />
-      {waitPend.length || waitVote.length || waitLock.length || waitHuman.length || stuck.length ? (
+      {waiting.length ? (
         <View style={[s.row, { flexWrap: "wrap", gap: 6 }]}>
           <Text style={[s.th, { color: "#F59E0B" }]}>Đang chờ bạn:</Text>
-          {[...waitPend, ...waitVote, ...waitLock, ...waitHuman, ...stuck].map((x) => (
+          {waiting.map(({ step: x, label }) => (
             <Pressable key={x.id} accessibilityRole="button" onPress={() => setSelected(x.id)} style={[s.chip, { borderColor: KINDS[x.kind].color }]}>
               <Text style={s.chipText}>
-                {KINDS[x.kind].icon} {x.pend ? "duyệt đổi tiêu chí" : x.kind === "compare" ? "bấm A/B" : x.kind === "lock" ? "chốt?" : x.kind === "stuck" ? "tắc" : "bạn làm"} · {x.title.slice(0, 28)}
+                {KINDS[x.kind].icon} {label} · {x.title.slice(0, 28)}
               </Text>
             </Pressable>
           ))}

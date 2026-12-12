@@ -9,6 +9,7 @@ import { McpTab } from "./mcp";
 import { HandbookTab } from "./handbook";
 import { ProjectsTab } from "./projects";
 import { SkillsTab } from "./skills";
+import { CleanupButton } from "./cleanup";
 import { LostMcpList, useStatus } from "./status";
 import { useStyles, ZONE, tint } from "./styles";
 
@@ -140,6 +141,7 @@ export function KmqScreen({ theme, layout, params, navigation }: PluginScreenPro
       ) : (
         <FoldersTab theme={theme} compact={layout.compact} />
       )}
+      <CleanupButton s={s} />
     </ScrollView>
   );
 }

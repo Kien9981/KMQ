@@ -1,7 +1,7 @@
 // Moves a running Claude chat to another account: KMQ remembers which account the agent should
 // use, points CLAUDE_CONFIG_DIR at it whenever the session opens, and reopens the session.
 // Works because every account shares ~/.claude/projects (see homes.ts), so history follows.
-import type { PluginBeforeRequests, PluginHookContext, PluginLifecycleEvents } from "@getpaseo/plugin/server";
+import type { PluginHookRequests, PluginHookContext, PluginHookEvents } from "@getpaseo/plugin/server";
 import { join } from "node:path";
 import { accounts, kmqHome, normalize, providerFamily, readJson, writeJson, type Account } from "../paseo";
 import { isShared, mainClaudeDir } from "./homes";
@@ -84,7 +84,7 @@ export function accountOfAgent(agentId: string, provider: string, moved = agentA
 }
 
 /** session_open: run the agent on the account KMQ chose for it. */
-export function applyAgentAccount({ request }: { request: PluginBeforeRequests["agent.session_open"] }) {
+export function applyAgentAccount({ request }: { request: PluginHookRequests["agent.open.before"] }) {
   if (providerFamily(request.provider) !== "claude") return;
   const id = agentAccounts()[request.agentId];
   const a = id ? accounts().find((x) => x.id === id) : undefined;
@@ -143,7 +143,7 @@ export function forgetAgent(agentId: string): void {
   setAuthError(agentId, null);
 }
 
-async function lastTexts(event: PluginLifecycleEvents["agent.turn_ended"], ctx: PluginHookContext): Promise<string[]> {
+async function lastTexts(event: PluginHookEvents["agent.turn.after"], ctx: PluginHookContext): Promise<string[]> {
   const texts: string[] = [];
   if (event.outcome.kind === "failed") texts.push(event.outcome.error.message);
   try {
@@ -164,7 +164,7 @@ async function lastTexts(event: PluginLifecycleEvents["agent.turn_ended"], ctx: 
  * A lost sign-in: never move on its own; remember it so KMQ asks the user what to do.
  */
 export async function onTurnEnded(
-  event: PluginLifecycleEvents["agent.turn_ended"],
+  event: PluginHookEvents["agent.turn.after"],
   ctx: PluginHookContext,
   mode: () => { autoSwitch: boolean; askBeforeSwitch: boolean },
   pick: Pick,

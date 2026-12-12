@@ -1,4 +1,4 @@
-import type { PluginBeforeRequests, PluginServerContext } from "@getpaseo/plugin/server";
+import type { PluginHookRequests, PluginServerContext } from "@getpaseo/plugin/server";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
@@ -130,7 +130,7 @@ function merge(existing: unknown, extra: string[]): string[] {
   return list;
 }
 
-function injectFolders({ request }: { request: PluginBeforeRequests["agent.create"] }) {
+function injectFolders({ request }: { request: PluginHookRequests["agent.create.before"] }) {
   const entries = foldersForCwd(request.config.cwd);
   if (entries.length === 0) return;
   const paths = entries.map((e) => e.path);
@@ -219,6 +219,6 @@ export function contributeFolders(server: PluginServerContext): () => void {
       else d.projects[key] = { root: projectRoot, tags: known };
     }),
   );
-  const stop = server.before("agent.create", injectFolders);
+  const stop = server.addHook("agent.create.before", async (p) => injectFolders(p));
   return () => stop();
 }

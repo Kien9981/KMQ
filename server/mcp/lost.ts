@@ -2,7 +2,7 @@
 // server's tools for the rest of the session: Claude Code never retries, and /mcp cannot reconnect
 // from inside Paseo. KMQ finds those chats from Claude's own connection logs and reopens them, which
 // starts every MCP server again while the chat history stays.
-import type { PluginBeforeRequests, PluginHandlerContext, PluginHookContext, PluginLifecycleEvents } from "@getpaseo/plugin/server";
+import type { PluginHookRequests, PluginHandlerContext, PluginHookContext, PluginHookEvents } from "@getpaseo/plugin/server";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -237,7 +237,7 @@ export async function reconnect(paseo: Paseo, agentId: string): Promise<void> {
 }
 
 /** session_open: give MCP servers 60 s to start instead of 30, unless the user set their own. */
-export function longerMcpTimeout({ request }: { request: PluginBeforeRequests["agent.session_open"] }) {
+export function longerMcpTimeout({ request }: { request: PluginHookRequests["agent.open.before"] }) {
   if (providerFamily(request.provider) !== "claude" || request.env.MCP_TIMEOUT) return;
   return { ...request, env: { ...request.env, MCP_TIMEOUT: MCP_TIMEOUT_MS } };
 }
@@ -249,7 +249,7 @@ const autoTried = new Map<string, number>();
  * already has the tools. Once per chat every 30 minutes, so a server that is truly broken never loops.
  */
 export async function onTurnEndedReconnect(
-  event: PluginLifecycleEvents["agent.turn_ended"],
+  event: PluginHookEvents["agent.turn.after"],
   ctx: PluginHookContext,
   enabled: () => boolean,
 ): Promise<void> {

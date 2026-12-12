@@ -1,4 +1,4 @@
-import type { PluginBeforeRequests, PluginServerContext } from "@getpaseo/plugin/server";
+import type { PluginHookRequests, PluginServerContext } from "@getpaseo/plugin/server";
 import { join } from "node:path";
 import {
   mcpAboutRpc,
@@ -157,7 +157,7 @@ function extraServersFor(accountId: string, cwd: string): CatalogEntry[] {
  * would replace every server in config.toml (with their timeouts, env_vars and tool approvals),
  * and Codex provider options accept no per-server key.
  */
-function injectServers({ request }: { request: PluginBeforeRequests["agent.session_open"] }) {
+function injectServers({ request }: { request: PluginHookRequests["agent.open.before"] }) {
   if (providerFamily(request.provider) !== "claude") return;
   // A chat KMQ moved runs on another account, whose own config decides what is already there.
   const extra = extraServersFor(accountOfAgent(request.agentId, String(request.provider)), request.cwd);
@@ -167,12 +167,12 @@ function injectServers({ request }: { request: PluginBeforeRequests["agent.sessi
   return { ...request, mcpServers };
 }
 
-function onAgentCreate(input: { request: PluginBeforeRequests["agent.create"] }) {
+function onAgentCreate(input: { request: PluginHookRequests["agent.create.before"] }) {
   return warnAgent(input);
 }
 
 /** Tell the agent which of its MCP servers are down, so it doesn't sit waiting on them. */
-function warnAgent({ request }: { request: PluginBeforeRequests["agent.create"] }) {
+function warnAgent({ request }: { request: PluginHookRequests["agent.create.before"] }) {
   const data = read();
   if (!data.settings.warnAgents) return;
   const config = { ...request.config };
@@ -275,7 +275,7 @@ export function contributeMcp(server: PluginServerContext): () => void {
     return overview();
   });
 
-  const stops = [server.before("agent.session_open", injectServers), server.before("agent.create", onAgentCreate)];
+  const stops = [server.addHook("agent.open.before", async (p) => injectServers(p)), server.addHook("agent.create.before", async (p) => onAgentCreate(p))];
 
   // First check shortly after start, then on the user's interval.
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -297,11 +297,18 @@ export function contributeMcp(server: PluginServerContext): () => void {
 /** For the Sổ tay: every MCP server with its state and a short note on what it does. */
 export function mcpForHandbook(): { name: string; state: string; about: string }[] {
   const data = read();
-  return catalog()
-    .filter((e) => !e.disabled)
-    .map((e) => {
-      const p = data.probes[e.name];
-      const about = cachedSummary(e.name) ?? (p ? `${p.tools.length} tool${p.instructions ? `. ${p.instructions.replace(/\s+/g, " ").slice(0, 200)}` : ""}` : "");
-      return { name: e.name, state: e.codexOnly ? "codex" : (data.health[e.name]?.state ?? "chưa kiểm"), about };
-    });
+  const list = catalog().filter((e) => !e.disabled);
+  // Hai MCP cùng một chương trình (vd texturecraft / texturecraft-app) có mô tả giống hệt: ghi thêm tham số để chat phân biệt.
+  const twin = (e: CatalogEntry) =>
+    e.config.type === "stdio" ? list.filter((o) => o !== e && o.config.type === "stdio" && o.config.command === (e.config as { command: string }).command).map((o) => o.name) : [];
+  return list.map((e) => {
+    const p = data.probes[e.name];
+    let about = cachedSummary(e.name) ?? (p ? `${p.tools.length} tool${p.instructions ? `. ${p.instructions.replace(/\s+/g, " ").slice(0, 200)}` : ""}` : "");
+    const twins = twin(e);
+    if (twins.length && e.config.type === "stdio") {
+      const args = (e.config.args ?? []).join(" ").slice(0, 90);
+      about = `${about} (cùng chương trình với ${twins.join(", ")}; bản này chạy với: ${args || "không tham số"})`;
+    }
+    return { name: e.name, state: e.codexOnly ? "codex" : (data.health[e.name]?.state ?? "chưa kiểm"), about };
+  });
 }

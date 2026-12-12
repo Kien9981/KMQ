@@ -12,10 +12,13 @@ KMQ gom việc quản lý Paseo vào một chỗ. Mở **KMQ** ở sidebar.
 - **Chắc bước nào khoá bước đó:** chặng đã 🔒 thì chat không sửa/xoá được, và 🚦 của chặng đã chốt được chạy lại khi làm chặng sau. Thanh chặng trên bảng cho thấy ngay đang tắc ở đâu; mục "Đang chờ bạn" liệt kê chỗ cần bấm A/B, chốt hay tự làm.
 - **Bài học:** chat tự ghi 🧪, bạn bấm để chốt thành 📜 luật. Lượt sau chat được nhắc lại.
 - **Đi theo tree cho asset mới:** tạo chat mới, bấm **Work tree**, chọn một tree → **Đi theo**. Chat làm asset mới đúng các chặng đã 🔒 (kết quả vào lượt chạy riêng, tree không bị đè), rồi làm tiếp phần chưa chốt. Không phân biệt test/workflow: mọi thứ là work tree, chỉ khác tree nào đã ngon (chạy nhiều lần đạt) và tree nào đang làm.
+- **Báo khi tree chờ bạn:** chat làm tree tạo việc cần bạn (bấm A/B, chốt, duyệt đổi tiêu chí, tự làm, tắc) thì Paseo hiện thông báo, bấm vào mở đúng chat. Tắt/bật bằng nút **Báo** ở tab Work tree.
 - **Work tree (tab KMQ):** tổng quan mọi tree, độ ngon (số lượt chạy đạt, chặng yếu), mở chat của tree. **Nhân bản cho loại model khác** giữ hộp, bản chốt và bài học.
 - **Tree lưu kèm project:** tree đã gán project được ghi vào `<project>/.kmq/tree/<id>.json`, commit cùng script kiểm máy lên git để máy khác dùng.
 - **Mở chat mới:** bảo chat "mở chat mới" hoặc "tiếp tục chat này bên chat mới" là nó mở ngay một tab mới cùng workspace, cùng model; kiểu tiếp tục thì tự kèm bàn giao và các tin gần nhất. Áp dụng cho chat Claude và Codex.
 - **Skill:** Claude và Codex dùng chung skill: skill có ở một bên (`~/.claude/skills` hoặc `~/.agents/skills` của Codex) thì KMQ tự nối sang bên kia; skill tạo trên claude.ai được chép về máy cho mọi tài khoản. Xoá ở tab Skill là xoá cả hai bên (còn bản sao lưu).
 - **MCP:** liệt kê và kiểm tra sức khỏe MCP của mọi tài khoản, cài MCP mới bằng một câu nhờ, chia sẻ cấu hình MCP.
+
+- **Dọn dữ liệu cũ:** nút cuối trang KMQ (chỉ hiện khi có thứ để dọn) liệt kê file trong `~/.paseo/kmq` mà KMQ không còn dùng (bản sao lưu quá 14 ngày, thư mục Work tree không tree nào dùng…). Bạn tick rồi chuyển vào thùng rác, không xoá hẳn.
 
 Dữ liệu lưu ở `~/.paseo/kmq/`. Thay đổi áp dụng cho agent mở sau đó.

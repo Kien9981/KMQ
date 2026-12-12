@@ -23,8 +23,8 @@ export function contributeStatus(server: PluginServerContext): () => void {
     return { ok: true };
   });
   const stops = [
-    server.before("agent.session_open", longerMcpTimeout),
-    server.on("agent.turn_ended", (event, ctx) => onTurnEndedReconnect(event, ctx, () => true)),
+    server.addHook("agent.open.before", async (p) => longerMcpTimeout(p)),
+    server.addHook("agent.turn.after", async (event, ctx) => onTurnEndedReconnect(event, ctx, () => true)),
   ];
   return () => {
     for (const stop of stops) stop();

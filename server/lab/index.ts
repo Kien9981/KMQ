@@ -1,6 +1,6 @@
 // Work tree: đi từ con số 0 tới workflow tự động, từng mục tiêu một. Mọi việc làm trong chat;
 // bảng cạnh chat để xem tổng thể, sửa vài hộp, bấm A/B ở hộp ⚖️ và 🔒 chốt. Tree đã chốt hết = workflow.
-import type { PluginBeforeRequests, PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
+import type { PluginHookRequests, PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 import { defineAgentTool } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { spawn } from "node:child_process";
@@ -30,6 +30,8 @@ import {
   labRevsRpc,
   labRunRpc,
   labSaveRpc,
+  labNotifyRpc,
+  waitingItems,
   labSetProjectRpc,
   labStartRpc,
   labVoteRpc,
@@ -67,6 +69,8 @@ interface StoreFile {
   links: Record<string, string>;
   /** Chat được giao một hộp (kmq_step_delegate): chỉ làm việc, không sửa tree. */
   delegates: Record<string, { labId: string; step: string; parent: string; at: string }>;
+  /** false = tắt thông báo "tree đang chờ bạn". */
+  notify?: boolean;
 }
 
 /** Một lần sửa, kèm bản lab TRƯỚC lần sửa để hoàn tác. */
@@ -228,6 +232,7 @@ function read(): StoreFile {
     runs: Array.isArray(raw.runs) ? raw.runs : [],
     links: raw.links && typeof raw.links === "object" ? raw.links : {},
     delegates: raw.delegates && typeof raw.delegates === "object" ? raw.delegates : {},
+    ...(raw.notify === false ? { notify: false } : {}),
   };
   let m = migrate(d) || raw.version !== 2;
   if (pullTreeFiles(d)) (migrate(d), (m = true));
@@ -250,6 +255,7 @@ function overview(d = read()): LabOverview {
     gates: Object.fromEntries(d.labs.map((l) => [l.id, gatesByStep(l.id)])),
     treeFiles: Object.fromEntries(d.labs.flatMap((l) => (treeFile(l) ? [[l.id, treeFile(l)!]] : []))),
     chats,
+    notify: d.notify !== false,
   };
 }
 
@@ -270,7 +276,33 @@ function commit(d: StoreFile, next: Lab, by: string, summary: string): Lab {
   } else hist.push({ at: now.toISOString(), by, summary: summary || "sửa", rev: saved.rev, before: prev });
   mkdirSync(histDir, { recursive: true });
   writeJson(histOf(saved.id), hist.slice(-40));
+  if (by !== "Bạn") noticeWaiting(d, prev, saved);
   return saved;
+}
+
+// ---------- 🔔 báo khi tree chờ bạn ----------
+let notifications: PluginServerContext["notifications"] | null = null;
+
+/** Chat vừa sửa tree mà có thêm hộp chờ bạn (A/B, chốt, duyệt, tự làm, tắc): gửi thông báo, bấm vào mở chat chính của tree. */
+function noticeWaiting(d: StoreFile, prev: Lab, next: Lab): void {
+  if (!notifications || d.notify === false) return;
+  const key = (w: { step: LabStep; label: string }) => `${w.step.id}:${w.label}`;
+  const before = new Set(waitingItems(prev).map(key));
+  const fresh = waitingItems(next).filter((w) => !before.has(key(w)));
+  if (!fresh.length) return;
+  const agentId = mainChat(d, next.id);
+  const body = fresh
+    .slice(0, 3)
+    .map((w) => `${KINDS[w.step.kind].icon} ${w.label}: ${w.step.title.slice(0, 40)}`)
+    .join("\n");
+  notifications
+    .send({
+      title: `${next.icon} ${next.name.slice(0, 40)} đang chờ bạn`,
+      body: fresh.length > 3 ? `${body}\n… và ${fresh.length - 3} việc nữa` : body,
+      key: `kmq-tree-${next.id}-${fresh.map(key).join(",")}`.slice(0, 200),
+      ...(agentId ? { open: { type: "agent" as const, agentId } } : {}),
+    })
+    .catch((e: unknown) => console.error("kmq: gửi thông báo tree", e));
 }
 
 /** Tóm tắt khác biệt khi bạn sửa trên bảng. */
@@ -902,7 +934,7 @@ function wantsAllTreeTools(agentId: string, title: string | null): boolean {
 }
 
 /** Mọi chat có tool tạo/gắn tree; chat đã gắn tree mới có đủ bộ. */
-function injectTreeTools({ request }: { request: PluginBeforeRequests["agent.session_open"] }) {
+function injectTreeTools({ request }: { request: PluginHookRequests["agent.open.before"] }) {
   if (request.purpose !== "interactive") return;
   const have = new Set(request.tools.map((t) => t.name));
   const full = wantsAllTreeTools(request.agentId, request.title);
@@ -916,7 +948,14 @@ function injectTreeTools({ request }: { request: PluginBeforeRequests["agent.ses
 export const STALE = "Work tree vừa được chat sửa, đã tải bản mới. Sửa lại thay đổi vừa rồi nếu cần.";
 
 export function contributeLab(server: PluginServerContext): () => void {
+  notifications = server.notifications;
   server.handle(labOverviewRpc, () => overview());
+  server.handle(labNotifyRpc, ({ on }) =>
+    update((d) => {
+      if (on) delete d.notify;
+      else d.notify = false;
+    }),
+  );
   server.handle(labSaveRpc, ({ lab }) => {
     if (!lab.name.trim()) throw new Error("Đặt tên cho tree.");
     const ids = new Set(lab.steps.map((s) => s.id));
@@ -1173,13 +1212,14 @@ export function contributeLab(server: PluginServerContext): () => void {
     child.unref();
     return { ok: true };
   });
-  const stopTools = server.before("agent.session_open", injectTreeTools);
-  const stopTurn = server.on("agent.turn_ended", async ({ agent }, { paseo }) => {
+  const stopTools = server.addHook("agent.open.before", async (p) => injectTreeTools(p));
+  const stopTurn = server.addHook("agent.turn.after", async ({ agent }, { paseo }) => {
     if (!reloadAfterTurn.delete(agent.id)) return;
     // Lượt vừa xong: mở lại luôn (như nối lại MCP), không chờ trạng thái chuyển sang rảnh.
     await paseo.agents.ref(agent.id).reload().catch((e: unknown) => console.error("kmq: mở lại chat sau khi gắn tree", e));
   });
   return () => {
+    notifications = null;
     stopTools();
     stopTurn();
   };
